@@ -1,0 +1,113 @@
+# Cross-region voice: what upstream's neighbour connections leave out.
+#
+# Upstream hears voice across region borders since 1ab45fe7f (#5265, with
+# f5bfce0 inside it), df14490e1 (#5276) and eea6a0811 (#5295): a
+# listen-only connection to each neighbouring region within 100 m on the
+# region-wide channel, the primary join, the microphone moved to the
+# primary connection by the viewer, positions, blocks and volumes to every
+# connection, the participants merged, parcel channels and calls alone,
+# "Only the region I am in" honoured. Catch-up 5 retired our own version
+# of the feature (112-voice-neighbours) for it; this patch keeps the three
+# behaviours upstream does not have, as pure rules in
+# crates/aurora-voice/src/neighbour_listing.rs with thin hooks:
+#
+# - Listing (state.rs ParticipantTable::apply): on a neighbour connection
+#   (spatial, not the agent's region) a resident is also listed from a
+#   level / speaking update, someone heard, never the agent, never on a
+#   leave. A join without the primary flag still lists no one, as upstream:
+#   those are residents whose own listen-only connection touches that
+#   server, maybe a region further away. Upstream, like
+#   LLVoiceWebRTCConnection::OnDataReceivedImpl (indra/newview/
+#   llvoicewebrtc.cpp), lists a resident only on a primary join in spatial
+#   voice: a neighbour connection opened after a resident joined that
+#   server is not told the join again, so the resident is heard without a
+#   voice dot or a lit name tag. Upstream's merge lists each resident once.
+#   The moderator mute stays upstream's (only with the primary join), and
+#   a resident listed this way stays when the connection becomes primary at
+#   a crossing, leaving on its own leave. The primary connection and calls
+#   keep upstream's rule.
+# - Microphone (session.rs send_audio): a connection that is not primary
+#   never sends the microphone nor reads its capture, whatever the viewer
+#   attached or asked (LLVoiceWebRTCSpatialConnection::setMuteMic,
+#   `setMute(mMuted || !mPrimary)`): the muted track's silence goes out.
+#   Upstream relies on the viewer moving the microphone (voice.rs); this is
+#   the guard inside the sender. A call is always primary.
+# - Log (session.rs session_loop): each `voice stats` line names its
+#   connection, `voice stats (primary|neighbour|call): …`.
+#
+# Left out on purpose: the counts of entries for unlisted residents that
+# 112-voice-neighbours logged (they need a counter in upstream's table and
+# a timer in its session loop: no clean seam); our first join already
+# primary (upstream follows the Legacy Viewer's two-step join); our
+# ignoring of "Only the region I am in" (upstream honours the setting).
+#
+# Tests: neighbour_listing.rs (a neighbour lists the residents it hears, the
+# primary connection and calls keep the primary-join rule, never the agent,
+# the moderator mute, residents kept at a promotion, the microphone guard,
+# the tagged stats line). No setting, no text. Apply or skip the whole
+# file, not one patch of it.
+
+[[patch]]
+id = "voice-neighbour-listing-module"
+why = "the pure rules: the neighbour's listing, the microphone guard, the stats line's role (with tests)"
+op = "add_file"
+paths = ["crates/aurora-voice/src/neighbour_listing.rs"]
+source = "files/voice-neighbour-listing/neighbour_listing.rs"
+
+[[patch]]
+id = "voice-neighbour-listing-mod"
+why = "declare the module"
+paths = ["crates/aurora-voice/src/lib.rs"]
+op = "literal"
+find = "mod link_stats;"
+replace = '''mod link_stats;
+mod neighbour_listing; // aurora-local-patch: voice-neighbour-listing-mod'''
+
+[[patch]]
+id = "voice-neighbour-listing-apply"
+why = "a neighbour connection also lists the residents it hears without their primary join"
+paths = ["crates/aurora-voice/src/state.rs"]
+op = "literal"
+fn = "apply"
+find = '''if !self.map.contains_key(&id) && up.joined.is_some() && (primary || !spatial) {'''
+replace = '''// aurora-local-patch: voice-neighbour-listing-apply
+            // (and, on a neighbour connection, a resident it hears:
+            // neighbour_listing.rs)
+            if !self.map.contains_key(&id)
+                && ((up.joined.is_some() && (primary || !spatial)) || crate::neighbour_listing::heard(up, spatial, primary_region, self_id))
+            {'''
+
+[[patch]]
+id = "voice-neighbour-listing-mic"
+why = "a connection that is not primary sends silence and leaves the capture alone"
+paths = ["crates/aurora-voice/src/session.rs"]
+op = "literal"
+fn = "send_audio"
+find = '''let mic = shared.tx.mic.lock().clone();
+                if let Some(mic) = &mic {
+                    stats.mic_backlog(mic.available());
+                }
+                let transmit = shared.tx.transmit();'''
+replace = '''// aurora-local-patch: voice-neighbour-listing-mic
+                // (only the primary connection carries the microphone:
+                // neighbour_listing.rs)
+                let (mic, transmit) = crate::neighbour_listing::outgoing(
+                    shared.primary.load(Ordering::Relaxed),
+                    shared.tx.mic.lock().clone(),
+                    shared.tx.transmit(),
+                );
+                if let Some(mic) = &mic {
+                    stats.mic_backlog(mic.available());
+                }'''
+
+[[patch]]
+id = "voice-neighbour-listing-stats"
+why = "the voice stats line names its connection's role"
+paths = ["crates/aurora-voice/src/session.rs"]
+op = "literal"
+fn = "session_loop"
+find = '''log::info!("{}", link_stats::line(&window, &RtcpView::from_report(&report)));'''
+replace = '''// aurora-local-patch: voice-neighbour-listing-stats
+                    let role = crate::neighbour_listing::role(spatial, shared.primary.load(Ordering::Relaxed));
+                    let line = link_stats::line(&window, &RtcpView::from_report(&report));
+                    log::info!("{}", crate::neighbour_listing::tag_stats(&line, role));'''
