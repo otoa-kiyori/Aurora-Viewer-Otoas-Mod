@@ -1,0 +1,1744 @@
+# What the local water patches added that upstream's wind-driven sea lacks,
+# written anew on that sea (upstream's a0d598e63, "a wind-driven sea for
+# enhanced water"). Upstream's sea is the only thing that moves the water;
+# nothing here moves it a second time, and with nothing set here the sea is
+# upstream's to the bit (a test compares the bytes).
+#
+# The earlier patches 109-ocean-swell and 120-water-normal-shape drew a
+# swell and a wave shape of their own on the water code before that sea.
+# They are switched off (kept in the set); their ideas come here, each as a
+# small addition in the sea's own structure:
+#
+# - Moving keyframed linksets ride the sea. Upstream's riders are the
+#   physical linksets floating at the water (scene/water_ride.rs); a
+#   keyframed boat is not physical. With the saved switch
+#   `water_effects.ocean_ride` on (the name patch 109 saved it under; off by
+#   default), a non-physical root the simulator reports moving (over
+#   2 cm/s), or found at another place than half a second before (a boat a
+#   script moves step by step; within 40 m of the water's height), is a
+#   candidate too, held 5 s after it stops
+#   (files/sea-local-ideas/water_ride_keyframed.rs, unit-tested). Its hull,
+#   the sea read under it, the easing and the avatars on its deck are
+#   upstream's. "Floating" is upstream's rule: the hull's bottom no more
+#   than 0.5 m over the still water and its centre no more than 4 m under
+#   it, so a car on a bridge does not ride. Drawing only.
+#
+# - Bodies on top of the sea, with the same switch
+#   (files/sea-local-ideas/water_surf.rs and scene_water_surf.rs,
+#   unit-tested). Our avatar (while upstream's float has it at the surface)
+#   and the 16 nearest others within 96 m whose body crosses the water line
+#   over water deeper than they stand are drawn at the higher of the sea
+#   under them and their own free flight: never under the surface, left in
+#   the air when the water gives way faster than gravity (at most 8 m over
+#   it), landing without a bounce. A face steeper than 0.35 carries an
+#   avatar down it at up to 3 m/s, at most 2.5 m from where the simulator
+#   has it, and lets it back in about 2 s. Floating objects take the same
+#   vertical rule only (no sideways push; upstream's tilt is kept), and
+#   follow a sea as high as the hand's (30 m; upstream's 6 m with the
+#   switch off). `World::water_visual_dz` and `water_visual_shift` carry
+#   it, so the camera and the water contacts follow. A teleport, a seat, a
+#   region change or the switch off start it again. Drawing only: no
+#   position is changed and nothing is sent.
+#
+# - Waves by hand (the steps after the line "waves by hand" below;
+#   aurora-render's water_sea_hand.rs holds the rules and their tests).
+#   Eight controls on a card of the Sea page (World > Aurora Weather),
+#   under upstream's Limits card:
+#     1 Troughs       `ocean_depth`  0..10 m   default 0
+#     2 Crests        `ocean_up`     0..10 m   default 0
+#     3 Wave width    `ocean_wide`   0.5..3    default 1
+#     4 Wave attack   `ocean_splash` 0..2      default 1
+#     5 Calm from     `calm_reach`   0..100 m  default 100
+#     6 Waves left    `calm_edge`    0..1      default 0
+#     7 Moving objects ride the waves `ocean_ride`, off by default
+#     8 Transition time `sea_shift` 0..10 s    default 4 (read with the
+#       heights at 0 too)
+#   Both heights 0: off, the wind sets the sea and nothing below is read.
+#
+#   No wave is drawn here. The heights choose WHICH of upstream's seas is
+#   raised: the wind speed `SeaDriver::advance` works the sea out for is
+#   the one that raises a sea as high as asked (height = 0.03 s2/m x wind2,
+#   measured on upstream's own sea: its main swell in its highest set and
+#   the wind sea on it), times the width; the wind's direction is kept. So
+#   a higher sea is by itself longer and faster and breaks whiter, with
+#   upstream's spectrum, directions, sets, shoaling and whitecaps: the
+#   widening with the gap between crest and trough that the owner asked
+#   for is the dispersion of a real sea, not a stretch of a sine. That sea
+#   is then scaled to the heights asked: the main swell up or down (at
+#   most x3), the wind chop only down, never up (scaled up, short waves
+#   stood as needles). What the chop leaves of the height asked is the
+#   swell's, which grows longer (to 1200 m) where it would be steeper than
+#   a wave stands (k a <= pi/7), each wave keeping the pace of its length.
+#   The sea is moved up or down by (crests - troughs) / (crests + troughs) of
+#   its local amplitude (`Sea::home`'s z, a lane upstream leaves free): one
+#   line in the shader's `water_sea` and the same in the CPU's `Sea::open`,
+#   before the ceiling, so what floats, the foam, the spray and the
+#   clearance under decks meet the water drawn. The swell follows a slider
+#   in 4 s instead of the 90 s of a wind's change.
+#
+#   The width makes the chosen wind stronger or weaker for the same height;
+#   the attack multiplies the Sea panel's spray, foam and crest sharpness
+#   (`SeaTune`); both 1: upstream's.
+#
+#   The shore, only while heights are set: the share of the open sea left
+#   by the distance to the nearest land or object that rises out of the
+#   waves, `calm_edge` at the contact rising smoothly to all of it from
+#   `calm_reach` out (files/sea-local-ideas/water_calm.rs, chamfer
+#   distances on the sea grid). What the crests go over (a sunken box, a
+#   sandbar) is no contact; between the calmed sea's crests and the open
+#   sea's it is one in part. The share is the grid's reach and, squared,
+#   its shelter, in place of upstream's own while the hand is on, and
+#   `Sea::local` and the shader's `water_sea` give the waves back what the
+#   shallows take (`Sea::home`'s w, 1 with the hand): at 100% the open
+#   sea's waves reach the land, cover it up to their run-up and fall
+#   back; at 0% the water is flat at the contact. Whether they break is
+#   still the bed's. With the heights at 0 the grid and the shallows are
+#   upstream's.
+#
+#   What stops the hand's sea is a wall on its way (water_calm.rs
+#   `blocked`): a box at least 2.5 m across the sea's way that stands, on
+#   the line the swell comes along, from just over the water (or the
+#   ground) up to over the open sea's crests. Behind it the water lies calm
+#   for 4 of its widths (8 to 60 m; the first 40 % in full) and so inside a
+#   room whose wall toward the sea does. A low wall, a roof on posts, a
+#   deck, a post: the sea goes over, under or round them. No underside
+#   holds the hand's crests (upstream's clearance under decks flattened
+#   them on their way in): they go over a deck and what stands on it. Prims
+#   by their boxes, a mesh by the core of its box (0.6 across); one sample
+#   per 4 m cell of the sea grid, so a calm begins within 4 m of a wall.
+#   What stands in the water holds the short waves only (the shelter's
+#   lane: the chop, swells under 40 to 160 m). The long swell's reach
+#   under the hand is the land's alone, by the share left at its edge
+#   (`shares` without the boxes): held near walls, the water stood as a
+#   collar round them while the sea fell into its trough; the owner's rule
+#   is that water may be held sideways at a wall, never up and down. On
+#   the land the sea runs 12 m for each metre of its crests (12 to 48 m)
+#   and stops where the ground is higher than what is left of the wave, so
+#   the wet line goes up the sand and back under the still water's. A room
+#   is a block of matter: outside, the sea meets its walls as any box's;
+#   inside it is not sea. Inside a room
+#   (`enclosed`: walled in on eight ways within 24 m by what stands over
+#   the crests; a mesh up to 32 m wide by the core of its box) the crests
+#   are kept at the still water (the grid's clearance at 0), so the sea
+#   does not come in over the floor; the troughs go on under it. On the
+#   4 m grid that hold ends within a cell of the room's inner cells (it is
+#   neither spread nor smoothed).
+#
+#   Upstream's "Height limit" holds the hand's heights too
+#   (`SeaHand::under`).
+#
+# - No setting makes the wind chop steeper than water stands, hand on or
+#   off (`water_sea_hand::chop_held`): its significant height is held to a
+#   seventh of its peak's wavelength (JONSWAP, by wind and fetch). The
+#   seas the wind raises by itself are a third of that and are not touched
+#   (factor 1.0). And the short waves (the spectrum's short and lake
+#   cascades, 2 to 4.5 m) move the water's grid only where its cells can
+#   draw them (under 0.6 to 1.4 m): further out they are in the shading
+#   alone, as upstream's micro-waves are (common.wgsl `water_fx_ocean`).
+#   Unbounded, a short fetch with a high chop drew needles popping up and
+#   down in place.
+#
+# - Transition time (water_sea_hand.rs `Fades`, at the end of
+#   `SeaDriver::advance`). Sliders were already followed smoothly (the
+#   driver's eases: the wind's speed in 6 to 15 s, the swell in 90 s, the
+#   hand's in 4 s); switches jumped. Now, over `sea_shift` seconds, paced
+#   by a cosine (0: at once): enhanced water or its waves switched off, the
+#   sea (heights, chop, foam) sinks to still water and only then the plain
+#   water is swapped in (`sea_hand::drawn` keeps the effects drawn until
+#   the driver says the sea is flat); switched on, it rises from still
+#   water. "Extreme waves", "Waves from" and the hand going on or off cross
+#   over from the heights they leave. The hand's own ease takes the same
+#   time instead of its 4 s. What rides, the waterline and the contacts
+#   read the same sea (`SeaDriver::sea`), so they follow.
+#
+# - The saved values keep the names patch 109 and 120 saved them under
+#   (`ocean_depth`, `ocean_up`, `calm_reach`, `calm_edge`, `ocean_ride`,
+#   `shape_ratio`, `shape_scale`), with their defaults, so an earlier save
+#   opens as it was. `shape_ratio` and `shape_scale` are not read: the
+#   sea's shape is the wind's.
+#
+# Not carried from 109 and 120: a swell along the environment's water wave
+# direction (the sea follows the wind), the wave shape from the
+# environment's water normal map.
+#
+# Cost: with the heights at 0, a few branches on the CPU a frame and one
+# multiply-add in `water_sea` (sea.home.z is 0). With a calm, one distance
+# pass over the 176x176 sea grid in the worker's bake (when the grid is
+# baked anyway, or when a calm slider moves).
+#
+# Later corrections, all with heights set by hand only (2026-12-08):
+# - the beach: the original's swash keeps a sheet of water at or over the
+#   still water's line; beside a trough of metres it stood as a strip with
+#   a curtain of water down to the sea. No swash lift then: the wave meets
+#   the sand and the ground cuts it; the sand's wet line and froth are read
+#   from the sea as drawn (env.wgsl, the terrain).
+# - the swell's pace: the travel grid slows the swell up to 6 times in the
+#   shallows and 40 over land; kept at full height there, the water on the
+#   beach was a wave late. The depth counts as 4 m at least, or twice the
+#   hand's whole height.
+# - the white at an object: measured from the sea as drawn where it meets
+#   the object, not from the still water; wider and whiter the higher the
+#   water stands at the face; crash bursts count the swell up to 2.25 m.
+# - a room: only its inner cells (all eight neighbours inside too) are held
+#   flat, and a wall's lee starts a whole cell behind its face: the grid is
+#   read between cells and the hold cleared a square round the room. A
+#   room under three cells (12 m) across keeps the sea's surface inside.
+# - what floats: the water's speed is taken only from two steps that agree
+#   and never over a step longer than 0.1 s (`water_surf::trusted`): a
+#   jump of the surface in one frame threw a buoy into the air.
+#
+# Test variables: AURORA_DEMO_SEA_HAND, AURORA_DEMO_SEA_OFF, AURORA_DEMO_SEA_ROOMS,
+# AURORA_DEMO_SEA_TUNE, AURORA_DEMO_SEA_EYE
+# (docs/TESTING.md), with the demo's `:sea` modes, for one launch; they
+# save nothing.
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "sea-local-ideas-keyframed-file"
+why = "which keyframed roots count as moving, and its tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/water_ride_keyframed.rs"]
+source = "files/sea-local-ideas/water_ride_keyframed.rs"
+
+[[patch]]
+id = "sea-local-ideas-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = """pub mod water_ride;
+pub mod water_shelter;"""
+replace = """pub mod water_ride;
+pub mod water_ride_keyframed; // aurora-local-patch: sea-local-ideas-mod
+pub mod water_shelter;"""
+
+[[patch]]
+id = "sea-local-ideas-state"
+why = "the roots seen moving, kept with the rides"
+paths = ["crates/aurora-viewer/src/movement/water_ride.rs"]
+op = "literal"
+find = """    pub candidates: Vec<(Uuid, Vec3, Vec3)>,
+    pub scan_at: f32,"""
+replace = """pub candidates: Vec<(Uuid, Vec3, Vec3)>,
+    pub scan_at: f32,
+    // aurora-local-patch: sea-local-ideas-state
+    /// The keyframed roots seen moving (scene/water_ride_keyframed.rs).
+    pub keyframed: crate::scene::water_ride_keyframed::Keyframed,
+    /// Avatars at the surface kept on top of the sea, and the floating
+    /// objects' own weight (movement/water_surf.rs).
+    pub surf: crate::movement::water_surf::Surfers,
+    pub buoys: crate::movement::water_surf::Buoys,"""
+
+[[patch]]
+id = "sea-local-ideas-ride"
+why = "a moving keyframed root is a candidate like a physical one"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """        let mut near: Vec<(f32, usize)> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| {
+                o.parent_id == 0 && !o.is_avatar() && !o.is_attachment() && o.update_flags & crate::build::edits::FLAGS_USE_PHYSICS != 0
+            })"""
+replace = """// aurora-local-patch: sea-local-ideas-ride
+        let mut keyframed = std::mem::take(&mut world.water_ride.keyframed);
+        keyframed.forget(time);
+        let water = world.main_water_height();
+        let mut near: Vec<(f32, usize)> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| {
+                o.parent_id == 0
+                    && !o.is_avatar()
+                    && !o.is_attachment()
+                    && (o.update_flags & crate::build::edits::FLAGS_USE_PHYSICS != 0
+                        || keyframed.rides(o.full_id, o.velocity.length(), o.position, water, time))
+            })"""
+
+[[patch]]
+id = "sea-local-ideas-ride-back"
+why = "the roots seen moving go back with the rides once the scan has read them"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        world.water_ride.candidates = near"""
+replace = """world.water_ride.keyframed = keyframed; // aurora-local-patch: sea-local-ideas-ride-back
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        world.water_ride.candidates = near"""
+
+[[patch]]
+id = "sea-local-ideas-switch"
+why = "the saved switch reaches the rides each frame"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """            // floating objects ride the same sea (scene/water_ride.rs)
+            let held = self.held_for_water();"""
+replace = """// floating objects ride the same sea (scene/water_ride.rs)
+            // aurora-local-patch: sea-local-ideas-switch
+            self.world.water_ride.keyframed.on = crate::demo::water::sea_hand(self.demo, &self.settings.water_effects).ocean_ride;
+            let held = self.held_for_water();"""
+
+[[patch]]
+id = "sea-local-ideas-settings-fields"
+why = "the hand's saved values, under the names the earlier patches saved them, and the two new ones"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = """    pub bubbles: bool,
+    /// Avatars wet where they were in the water (scene/avatar_wet.rs)."""
+replace = """pub bubbles: bool,
+    // aurora-local-patch: sea-local-ideas-settings-fields
+    /// The sea's height set by hand (aurora_render::water_sea_hand, the Sea
+    /// page's card ui/environment/sea_hand.rs), under the names the earlier
+    /// local water patch (109) saved them: how deep the troughs go and how
+    /// high the crests stand (m; both 0: the wind decides), how far from
+    /// the land and what stands in the water the sea begins to calm (m) and
+    /// how much of it is left at the contact (0..1).
+    pub ocean_depth: f32,
+    pub ocean_up: f32,
+    pub calm_reach: f32,
+    pub calm_edge: f32,
+    /// How wide the waves are for their height (1: as a real sea's) and how
+    /// hard they break (1: as the sea makes it).
+    pub ocean_wide: f32,
+    pub ocean_splash: f32,
+    /// Saved by the earlier local wave shape patch (120), kept under their
+    /// names. Not read: the sea's shape is the wind's.
+    pub shape_ratio: f32,
+    pub shape_scale: f32,
+    /// Moving keyframed linksets ride the sea
+    /// (scene/water_ride_keyframed.rs).
+    pub ocean_ride: bool,
+    /// The "Transition time" (s, 0 to 10; 0: at once): how long the sea
+    /// takes to follow a change made by hand, to sink flat when it is
+    /// switched off and to rise again (aurora_render::water_sea_hand
+    /// `Fades`).
+    pub sea_shift: f32,
+    /// Avatars wet where they were in the water (scene/avatar_wet.rs)."""
+
+[[patch]]
+id = "sea-local-ideas-settings-defaults"
+why = "their defaults: the earlier patches' (heights 0: off), the new ones at 1"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = """            bubbles: true,
+            wet_avatars: true,"""
+replace = """bubbles: true,
+            // aurora-local-patch: sea-local-ideas-settings-defaults
+            ocean_depth: 0.0,
+            ocean_up: 0.0,
+            calm_reach: 100.0,
+            calm_edge: 0.0,
+            ocean_wide: 1.0,
+            ocean_splash: 1.0,
+            sea_shift: aurora_render::water_sea_hand::SHIFT_DEFAULT,
+            shape_ratio: 0.0,
+            shape_scale: 1.0,
+            ocean_ride: false,
+            wet_avatars: true,"""
+
+[[patch]]
+id = "sea-local-ideas-crash-note"
+why = "upstream's crash note names every water option (no `..`): the kept values have nothing to say there"
+paths = ["crates/aurora-viewer/src/app/crash_state.rs"]
+op = "literal"
+find = """        enabled: water,
+        quality: water_quality,"""
+replace = """// aurora-local-patch: sea-local-ideas-crash-note
+        ocean_depth: _,
+        ocean_up: _,
+        calm_reach: _,
+        calm_edge: _,
+        ocean_wide: _,
+        ocean_splash: _,
+        shape_ratio: _,
+        shape_scale: _,
+        ocean_ride: _,
+        sea_shift: _,
+        enabled: water,
+        quality: water_quality,"""
+
+[[patch]]
+id = "sea-local-ideas-crash-note-test"
+why = "goes with sea-local-ideas-crash-note: the test's settings name the kept values"
+paths = ["crates/aurora-viewer/src/app/crash_state.rs"]
+op = "literal"
+find = """            enabled: true,
+            quality: 3,
+            waves: true,"""
+replace = """// aurora-local-patch: sea-local-ideas-crash-note-test
+            ocean_depth: 0.0,
+            ocean_up: 0.0,
+            calm_reach: 100.0,
+            calm_edge: 0.0,
+            ocean_wide: 1.0,
+            ocean_splash: 1.0,
+            sea_shift: aurora_render::water_sea_hand::SHIFT_DEFAULT,
+            shape_ratio: 0.0,
+            shape_scale: 1.0,
+            ocean_ride: true,
+            enabled: true,
+            quality: 3,
+            waves: true,"""
+
+# ---- waves by hand ----
+
+[[patch]]
+id = "sea-local-ideas-hand-file"
+why = "the hand's rules: the wind it chooses, its scale, its shift, its calm, and their tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/water_sea_hand.rs"]
+source = "files/sea-local-ideas/water_sea_hand.rs"
+
+[[patch]]
+id = "sea-local-ideas-hand-mod"
+why = "its module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = """pub mod water_sea;"""
+replace = """pub mod water_sea;
+pub mod water_sea_hand; // aurora-local-patch: sea-local-ideas-hand-mod"""
+
+[[patch]]
+id = "sea-local-ideas-hand-home"
+why = "the shift's lane: `Sea::home`'s z, free upstream"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """    /// world, not in a region (they jumped at each border, 2026-12-03).
+    pub home: [f32; 4],"""
+replace = """/// world, not in a region (they jumped at each border, 2026-12-03).
+    // aurora-local-patch: sea-local-ideas-hand-home
+    /// z: how far heights set by hand move the surface up, as a share of
+    /// the waves' amplitude (water_sea_hand.rs `SeaHand::skew`; 0: none).
+    pub home: [f32; 4],"""
+
+[[patch]]
+id = "sea-local-ideas-hand-shift-spectrum"
+why = "the CPU's surface takes the shift before the ceiling (the spectrum's sea)"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            return offset.truncate().extend(ceiling(offset.z, local.ceiling));"""
+replace = """// aurora-local-patch: sea-local-ideas-hand-shift-spectrum
+            return offset.truncate().extend(ceiling(offset.z + self.hand_shift(local), local.ceiling));"""
+
+[[patch]]
+id = "sea-local-ideas-hand-shift-bare"
+why = "and before the spectrum's first maps"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            let Some(at) = ocean.map(|o| o.sample_weighted(self.at_home(p), local.weights)) else {
+                return offset;
+            };"""
+replace = """let Some(at) = ocean.map(|o| o.sample_weighted(self.at_home(p), local.weights)) else {
+                // aurora-local-patch: sea-local-ideas-hand-shift-bare
+                return offset + glam::Vec3::Z * self.hand_shift(local);
+            };"""
+
+[[patch]]
+id = "sea-local-ideas-hand-shift-trains"
+why = "the same for the stylized trains, and the shift itself"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        offset.truncate().extend(ceiling(offset.z, local.ceiling))
+    }"""
+replace = """// aurora-local-patch: sea-local-ideas-hand-shift-trains
+        offset.truncate().extend(ceiling(offset.z + self.hand_shift(local), local.ceiling))
+    }
+
+    /// How far heights set by hand move the surface up (m) where the sea is
+    /// as `local`: `home`'s z (water_sea_hand.rs `SeaHand::skew`) times the
+    /// waves' amplitude there, the main wave's and the wind chop's, so calm
+    /// water stays at its level. 0 with the hand off. Same as in
+    /// `water_sea`.
+    fn hand_shift(&self, local: &Local) -> f32 {
+        let rest = self.chop_height([local.weights[0], local.weights[2]]);
+        let chop = if self.shore[3] > 0.0 { local.spectrum } else { local.chop };
+        self.home[2] * (local.main + rest * chop)
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-tune-field"
+why = "the hand travels with the Sea panel's tune"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """    /// under it (the shallows still raise the swell a little).
+    pub max_height: f32,
+}"""
+replace = """/// under it (the shallows still raise the swell a little).
+    pub max_height: f32,
+    // aurora-local-patch: sea-local-ideas-tune-field
+    /// The sea's height set by hand, and its calm (water_sea_hand.rs).
+    pub hand: crate::water_sea_hand::SeaHand,
+}"""
+
+[[patch]]
+id = "sea-local-ideas-tune-default"
+why = "off by default"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            spectrum: Some(Spectrum::Jonswap),
+            max_height: f32::INFINITY,
+        }"""
+replace = """spectrum: Some(Spectrum::Jonswap),
+            max_height: f32::INFINITY,
+            hand: crate::water_sea_hand::SeaHand::default(), // aurora-local-patch: sea-local-ideas-tune-default
+        }"""
+
+[[patch]]
+id = "sea-local-ideas-hand-get"
+why = "the scene's sea grid reads the hand's calm from the driver"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """    pub fn set_tune(&mut self, tune: SeaTune) {
+        self.set_spectrum(tune.spectrum);
+        self.tune = tune;
+    }"""
+replace = """pub fn set_tune(&mut self, tune: SeaTune) {
+        self.set_spectrum(tune.spectrum);
+        self.tune = tune;
+    }
+
+    // aurora-local-patch: sea-local-ideas-hand-get
+    /// The sea's height set by hand, as the tune has it.
+    pub fn hand(&self) -> crate::water_sea_hand::SeaHand {
+        self.tune.hand
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-hand-wind"
+why = "heights set by hand choose the wind speed the sea is worked out for"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        let wind = if wind.is_finite() { wind } else { Vec2::ZERO };
+        let dt = match self.last {"""
+replace = """let wind = if wind.is_finite() { wind } else { Vec2::ZERO };
+        // aurora-local-patch: sea-local-ideas-hand-wind
+        // heights set by hand: the sea of the wind that raises them
+        // (water_sea_hand.rs), blowing the way this one does
+        let wind = self.tune.hand.wind(wind, self.heading);
+        let dt = match self.last {"""
+
+[[patch]]
+id = "sea-local-ideas-hand-ease"
+why = "the swell follows a slider in seconds, not the 90 s of a wind's change"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        self.swell_speed += (self.speed - self.swell_speed) * (1.0 - (-dt / SWELL_EASE).exp());"""
+replace = """// aurora-local-patch: sea-local-ideas-hand-ease
+        // (heights set by hand are no gust: the swell follows them in seconds)
+        self.swell_speed += (self.speed - self.swell_speed) * (1.0 - (-dt / self.tune.hand.swell_ease(SWELL_EASE)).exp());"""
+
+[[patch]]
+id = "sea-local-ideas-hand-scale"
+why = "the sea worked out is scaled to the heights asked and its shift set"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        sea.look[1] = chop_scale * limit;"""
+replace = """sea.look[1] = chop_scale * limit;
+        // aurora-local-patch: sea-local-ideas-hand-scale
+        // heights set by hand (water_sea_hand.rs): the sea worked out,
+        // scaled as the Sea panel's swell and chop are so that its highest
+        // set stands as high as asked, and moved up or down by `home`'s z
+        // (`Sea::hand_shift`); all of it 1 and 0 with the hand off
+        let ocean = self.ocean.is_some();
+        let chop_over = |sea: &Sea| {
+            if ocean {
+                0.5 * chop_height * sea.look[1]
+            } else {
+                sea.trains[1..].iter().map(|t| t[3]).sum::<f32>()
+            }
+        };
+        // no setting makes the wind chop steeper than water stands
+        // (water_sea_hand.rs `chop_held`: 1 for the seas the wind raises)
+        if ocean {
+            sea.look[1] *= crate::water_sea_hand::chop_held(speed, fetch, chop_height * sea.look[1]);
+        }
+        if tune.hand.on() {
+            let hand_scale = tune.hand.scale(crate::water_sea_hand::SET_HIGH * sea.trains[0][3] + chop_over(sea));
+            // the short waves take no height from the hand (scaled up they
+            // were needles): down with the sea, never up
+            let chop_scale = crate::water_sea_hand::SeaHand::chop_scale(hand_scale);
+            sea.trains[0][3] *= hand_scale;
+            for train in &mut sea.trains[1..] {
+                train[3] *= chop_scale;
+            }
+            sea.look[1] *= chop_scale;
+            // what they leave of the height asked is the swell's, which
+            // grows longer where it would be too steep for its length
+            let swell = tune.hand.swell_for(sea.trains[0][3], chop_over(sea));
+            let (k, a) = crate::water_sea_hand::carried(sea.trains[0][2], swell);
+            sea.trains[0][3] = a;
+            if k != sea.trains[0][2] {
+                sea.trains[0][2] = k;
+                sea.omega[0] = (G * k).sqrt();
+            }
+            sea.wind[3] = sea.trains.iter().map(|t| t[3]).sum::<f32>() + sea.trains[0][3];
+        }
+        sea.home[2] = tune.hand.skew();
+        // (and the hand's sea keeps its height up to the land: `Sea::local`)
+        sea.home[3] = if tune.hand.on() { 1.0 } else { 0.0 };"""
+
+[[patch]]
+id = "sea-local-ideas-hand-top"
+why = "the highest crest, which caps the clearance, moves with the sea"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            ease_foam(&mut sea.foam, self.foam_aim, coverage, dt);
+        }
+        self.sea
+    }"""
+replace = """ease_foam(&mut sea.foam, self.foam_aim, coverage, dt);
+        }
+        // aurora-local-patch: sea-local-ideas-hand-top
+        // (the highest crest, for the clearance's cap: moved with the sea)
+        if self.sea.home[2] != 0.0 {
+            self.sea.wind[3] = (self.sea.wind[3] * (1.0 + self.sea.home[2])).max(0.01);
+        }
+        // its changes made smooth: switched off it sinks flat, a switch
+        // flipped is crossed over (water_sea_hand.rs `Fades`)
+        self.fades.apply(time, self.tune.hand, self.sea)
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-fades-field"
+why = "the driver keeps the sea's rise and its crossings"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """    foam_aim: [f32; 2],
+}
+
+/// How many points of the sea `whitecap_folds` reads (some 0.1 ms)."""
+replace = """foam_aim: [f32; 2],
+    // aurora-local-patch: sea-local-ideas-fades-field
+    /// The sea's changes made smooth (water_sea_hand.rs).
+    fades: crate::water_sea_hand::Fades,
+}
+
+/// How many points of the sea `whitecap_folds` reads (some 0.1 ms)."""
+
+[[patch]]
+id = "sea-local-ideas-fades-default"
+why = "none at the start"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            foam_aim: [1.0, 1.0],
+        }
+    }
+}
+
+impl SeaDriver {
+    /// The sea now.
+    pub fn sea(&self) -> Sea {
+        self.sea
+    }"""
+replace = """foam_aim: [1.0, 1.0],
+            fades: crate::water_sea_hand::Fades::default(), // aurora-local-patch: sea-local-ideas-fades-default
+        }
+    }
+}
+
+impl SeaDriver {
+    /// The sea now.
+    pub fn sea(&self) -> Sea {
+        self.fades.shown().unwrap_or(self.sea)
+    }
+
+    /// Whether a sea stands that takes time to sink when it is switched
+    /// off: the viewer draws it until it is flat.
+    pub fn standing(&self) -> bool {
+        self.last.is_some() && self.fades.standing(self.tune.hand)
+    }
+
+    /// The viewer's enhanced water is off (`rest`): the next sea rises
+    /// from still water.
+    pub fn lie_flat(&mut self) {
+        self.fades.rested();
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-fades-scene"
+why = "the scene says whether a sea stands, for the swap to the plain water to wait for it"
+paths = ["crates/aurora-viewer/src/scene/water_effects.rs"]
+op = "literal"
+find = """            effects.sea.rest();
+            self.lists.water_sea
+        };"""
+replace = """effects.sea.rest();
+            effects.sea.lie_flat();
+            self.lists.water_sea
+        };
+        // aurora-local-patch: sea-local-ideas-fades-scene
+        crate::ui::environment::sea_hand::standing(settings.enabled && effects.sea.standing());"""
+
+[[patch]]
+id = "sea-local-ideas-fades-drawn"
+why = "the water effects drawn are the saved ones, but a sea switched off is drawn until it is flat"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = """    pub fn render(&self) -> aurora_render::WaterEffects {
+        aurora_render::WaterEffects {
+            enabled: self.enabled,"""
+replace = """// aurora-local-patch: sea-local-ideas-fades-drawn
+    pub fn render(&self) -> aurora_render::WaterEffects {
+        crate::ui::environment::sea_hand::drawn(self.render_saved())
+    }
+
+    /// The water effects as they are saved.
+    pub fn render_saved(&self) -> aurora_render::WaterEffects {
+        aurora_render::WaterEffects {
+            enabled: self.enabled,"""
+
+[[patch]]
+id = "sea-local-ideas-hand-shader-lane"
+why = "the shader's note on the lane"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home)"""
+replace = """home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home); z heights set by hand: the surface moved up by this share of the waves' amplitude; w 1 with heights set by hand: the sea keeps its height in the shallows // aurora-local-patch: sea-local-ideas-hand-shader-lane"""
+
+[[patch]]
+id = "sea-local-ideas-hand-shader"
+why = "the drawn surface takes the same shift as the CPU's, before the ceiling"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    offset.z=water_ceiling(offset.z,clamp(at.cap,0.0,1.0)*sea.wind.w);"""
+replace = """// aurora-local-patch: sea-local-ideas-hand-shader
+    // heights set by hand (water_sea_hand.rs): the surface moved up or down
+    // by sea.home.z of the waves' amplitude here (Sea::hand_shift); 0: none
+    offset.z+=sea.home.z*(main+rest*select(chop,left,sea.shore.w>0.0));
+    offset.z=water_ceiling(offset.z,clamp(at.cap,0.0,1.0)*sea.wind.w);"""
+
+[[patch]]
+id = "sea-local-ideas-shore-hold"
+why = "the hand's sea keeps the open sea's height in the shallows: the calm asked for is the grid's alone"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        let left = (cap / rest.max(0.01)).min(1.0) * dry * shelter.sqrt() * smoothstep(0.1, 2.0, at.bed) * (1.0 - wave_now.take);"""
+replace = """let left = (cap / rest.max(0.01)).min(1.0) * dry * shelter.sqrt() * smoothstep(0.1, 2.0, at.bed) * (1.0 - wave_now.take);
+        // aurora-local-patch: sea-local-ideas-shore-hold
+        // heights set by hand (`home`'s w, water_sea_hand.rs) reach the land
+        // and what stands in the water as the open sea's: what the bed takes
+        // from the height above is given back, and only the share the sea
+        // grid leaves (its reach and its shelter, scene/water_calm.rs) holds
+        // the waves. Whether they break is still the bed's. Same as
+        // `water_sea`.
+        let hold = self.home[3].clamp(0.0, 1.0);
+        let open_cap = 0.28 * OPEN_DEPTH;
+        let open_main = wave_now.amp.min(open_cap) * calm;
+        let open_left = (open_cap / rest.max(0.01)).min(1.0) * shelter.sqrt() * (1.0 - wave_now.take);
+        let left = left + (open_left - left) * hold;"""
+
+[[patch]]
+id = "sea-local-ideas-shore-hold-main"
+why = "the same for the main wave"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """            main: (grown * (1.0 + 0.7 * wall)).min(cap * (1.0 + 1.5 * wall)) * dry * calm,"""
+replace = """// aurora-local-patch: sea-local-ideas-shore-hold-main
+            main: {
+                let main = (grown * (1.0 + 0.7 * wall)).min(cap * (1.0 + 1.5 * wall)) * dry * calm;
+                main + (open_main - main) * hold
+            },"""
+
+[[patch]]
+id = "sea-local-ideas-shore-hold-shader"
+why = "the drawn sea the same"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    let main=min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*calm;"""
+replace = """// aurora-local-patch: sea-local-ideas-shore-hold-shader
+    // heights set by hand (sea.home.w) keep the open sea's height in the
+    // shallows: only the share the sea grid leaves holds them (Sea::local)
+    let hold=clamp(sea.home.w,0.0,1.0);
+    let main=mix(min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*calm,min(m.amp,0.28*20.0)*calm,hold);"""
+
+[[patch]]
+id = "sea-local-ideas-shore-hold-shader-chop"
+why = "and its chop"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    let left=min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*smoothstep(0.1,2.0,b)*(1.0-m.take);"""
+replace = """// aurora-local-patch: sea-local-ideas-shore-hold-shader-chop
+    let left=mix(min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*smoothstep(0.1,2.0,b),min(0.28*20.0/max(rest,0.01),1.0)*sqrt(shelter),hold)*(1.0-m.take);"""
+
+[[patch]]
+id = "sea-local-ideas-contact-foam"
+why = "the hand's sea breaks white on what it hits: the contact's foam stronger and wider along the moving waterline"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = """                foam+=obstacle*(1.0-smoothstep(0.03,0.42,clearance))*smoothstep(-0.08,0.03,clearance)*0.45*contact;"""
+replace = """// aurora-local-patch: sea-local-ideas-contact-foam
+                // heights set by hand (sea.home.w): the wave hits what stands
+                // in it, white at the face and down the water's side of it
+                let hit_hard=clamp(water_fx.sea.home.w,0.0,1.0);
+                // (and where the sea as drawn meets it, crest or trough, not
+                // where the still water would: with waves of metres the
+                // white stayed at a line the water was no longer at, and the
+                // faces the waves hit had none; more of it on a crest, the
+                // wave arriving)
+                // (by how hard: a wider and whiter band the higher the water
+                // stands at the face, thin on a calm sea; 2 m up is the look
+                // the human approved, 2026-12-08; the Foam slider and the
+                // wave attack through the sea's foam, sea.look.x)
+                let over=mix(clearance,in.world_pos.z-hit.z,hit_hard);
+                let up=clamp(in.world_pos.z-in.level,0.0,4.0);
+                let band=mix(0.42,0.5+0.45*up,hit_hard);
+                let hard=mix(0.45,(0.45+0.775*up)*clamp(water_fx.sea.look.x,0.25,2.0),hit_hard);
+                foam+=obstacle*(1.0-smoothstep(0.03,band,over))*smoothstep(-0.08,0.03,over)*hard*contact;"""
+
+[[patch]]
+id = "sea-local-ideas-no-swash"
+why = "heights set by hand: no sheet of swash held at the still water's line"
+paths = ["crates/aurora-render/src/water_sea.rs"]
+op = "literal"
+find = """        let run = swash_rise(theta + local.shore_shift) * local.reach;"""
+replace = """// aurora-local-patch: sea-local-ideas-no-swash
+        // heights set by hand (`home`'s w): the wave itself runs up the
+        // sand and back under the still water's line, cut by the ground
+        // where it stands lower. The swash's sheet is never under the
+        // still water: with a trough of metres beside it, it stood as a
+        // strip along the shore, a curtain of water down to the sea.
+        let run = if self.home[3] > 0.5 {
+            f32::MIN
+        } else {
+            swash_rise(theta + local.shore_shift) * local.reach
+        };"""
+
+[[patch]]
+id = "sea-local-ideas-no-swash-shader"
+why = "the drawn sea the same"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    let swash=beach*land*(1.0-t);"""
+replace = """// aurora-local-patch: sea-local-ideas-no-swash-shader
+    // (heights set by hand: the wave itself meets the sand, Sea::open)
+    let swash=beach*land*(1.0-t)*(1.0-clamp(sea.home.w,0.0,1.0));"""
+
+[[patch]]
+id = "sea-local-ideas-no-swash-shader-slope"
+why = "and its slope"
+paths = ["crates/aurora-render/src/shaders/water_spectrum.wgsl"]
+op = "literal"
+find = """    let over=run>hz;"""
+replace = """// aurora-local-patch: sea-local-ideas-no-swash-shader-slope
+    let over=run>hz && hold<0.5;"""
+
+[[patch]]
+id = "sea-local-ideas-caustic-surface"
+why = "the light under the water lies under the water as drawn, not under the still level"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = """    let bed=water_fx_bed(pos.xy);let depth=bed.y-pos.z;"""
+replace = """// aurora-local-patch: sea-local-ideas-caustic-surface
+    // The water over this point is the sea as drawn (the long swell and the
+    // heights set by hand, without the spectrum: one read), not the still
+    // level: up a beach with each wave the light went no farther than the
+    // still water's line and stayed on the sand the wave had left, and a
+    // face in a trough kept a lit band up to the still level. Only within
+    // the waves' reach of the still level; a flat sea reads 0.
+    let bed=water_fx_bed(pos.xy);var over=bed.y;
+    if(water_fx_on(1u) && abs(bed.y-pos.z)<max(water_fx.sea.wind.w,0.05)+0.5){
+        let here=water_fx_sea_at(pos.xy);
+        over+=water_sea(pos.xy,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,here,water_ocean_none(),0.0).offset.z;
+    }
+    let depth=over-pos.z;"""
+
+[[patch]]
+id = "sea-local-ideas-wet-edge"
+why = "the sand's wet line and froth follow the water's edge as drawn"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = """        } else if(water_fx_on(1u) && e>0.0 && e<1.1) {
+            let at=water_fx_sea_at(in.world_pos.xy);"""
+replace = """        } else if(water_fx_on(1u) && water_fx.sea.home.w>0.5 && e>-6.0 && e<6.0) {
+            // aurora-local-patch: sea-local-ideas-wet-edge
+            // heights set by hand: the sand is wet and frothed where the
+            // sea as drawn meets it now, up and down the beach with each
+            // wave, not along the still water's line (a pale line stayed
+            // there while the sea was a metre lower beside it).
+            let at=water_fx_sea_at(in.world_pos.xy);
+            let top=min(water_sea_main(water_fx.sea,at).amp,5.6);
+            let gap=e-water_sea(in.world_pos.xy,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(in.world_pos.xy,0.0,false,at),0.0).offset.z;
+            let reached=1.0-smoothstep(0.85*top,1.05*top+0.01,e);
+            let moving=smoothstep(0.05,0.3,top);
+            wet=mix(wet,reached*mix(0.55,1.0,exp(-max(gap,0.0)/max(0.35*top,0.02))),moving);
+            if(water_fx_on(2u)) {
+                let fray=water_fx_noise(in.world_pos.xy*0.9+vec2<f32>(frame.camera_pos.w*0.08,3.1))*0.6+water_fx_noise(in.world_pos.xy*2.7+vec2<f32>(1.9,frame.camera_pos.w*0.13))*0.4;
+                rim=(1.0-smoothstep(0.0,0.05+0.03*top,gap))*smoothstep(-0.15,0.0,gap)*(0.4+0.6*fray)*moving*water_fx.sea.look.x;
+            }
+        } else if(water_fx_on(1u) && e>0.0 && e<1.1) {
+            let at=water_fx_sea_at(in.world_pos.xy);"""
+
+[[patch]]
+id = "sea-local-ideas-crash-hard"
+why = "a crest set by hand throws more spray the higher it is: up to 2.25 m counts, not 1.5"
+paths = ["crates/aurora-viewer/src/scene/water_crash.rs"]
+op = "literal"
+find = """            burst(p, swell, w, time, events);"""
+replace = """// aurora-local-patch: sea-local-ideas-crash-hard
+            // (heights set by hand, `home`'s w: within the same budget of
+            // live bursts)
+            burst(p, swell, if sea.home[3] > 0.5 { 2.25 } else { 1.5 }, w, time, events);"""
+
+[[patch]]
+id = "sea-local-ideas-crash-hard-burst"
+why = "the burst takes the height that counts"
+paths = ["crates/aurora-viewer/src/scene/water_crash.rs"]
+op = "literal"
+find = """fn burst(p: &Point, swell: f32, level: f32, time: f32, events: &mut Vec<WaterEvent>) {"""
+replace = """// aurora-local-patch: sea-local-ideas-crash-hard-burst
+// (`most`: the swell past which a burst grows no more, m)
+fn burst(p: &Point, swell: f32, most: f32, level: f32, time: f32, events: &mut Vec<WaterEvent>) {"""
+
+[[patch]]
+id = "sea-local-ideas-crash-hard-power"
+why = "its power"
+paths = ["crates/aurora-viewer/src/scene/water_crash.rs"]
+op = "literal"
+find = """(0.6 + 0.8 * draw(1))).clamp(0.3, 3.0);"""
+replace = """(0.6 + 0.8 * draw(1))).clamp(0.3, 2.0 * most); // aurora-local-patch: sea-local-ideas-crash-hard-power"""
+
+[[patch]]
+id = "sea-local-ideas-crash-hard-packets"
+why = "and its sheets"
+paths = ["crates/aurora-viewer/src/scene/water_crash.rs"]
+op = "literal"
+find = """(swell.min(1.5) * 1.5) as usize;"""
+replace = """(swell.min(most) * 1.5) as usize; // aurora-local-patch: sea-local-ideas-crash-hard-packets"""
+
+[[patch]]
+id = "sea-local-ideas-crash-hard-test"
+why = "the test's burst the same"
+paths = ["crates/aurora-viewer/src/scene/water_crash.rs"]
+op = "literal"
+find = """burst(&point(x), 1.0, 20.0, time, &mut events);"""
+replace = """burst(&point(x), 1.0, 1.5, 20.0, time, &mut events); // aurora-local-patch: sea-local-ideas-crash-hard-test"""
+
+[[patch]]
+id = "sea-local-ideas-refract-hand"
+why = "heights set by hand: the swell does not fall behind over shallows and land"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """            let f = cell * index(depth[j], k);"""
+replace = """// aurora-local-patch: sea-local-ideas-refract-hand
+            // heights set by hand: the wave keeps its height up to the land
+            // and over it (the ground cuts it), so it must keep its pace
+            // too. Slowed up to six times in the shallows and forty over
+            // land, it was a whole wave late a cell inland: a slab of water
+            // stood on the beach after the crest, a step down to the sea in
+            // its trough beside it (the human, 2026-12-08). As deep as
+            // twice the hand's whole height, 4 m at least, counts.
+            let deep = if swell.hand.on() {
+                depth[j].max((2.0 * (swell.hand.up + swell.hand.down)).max(4.0))
+            } else {
+                depth[j]
+            };
+            let f = cell * index(deep, k);"""
+
+[[patch]]
+id = "sea-local-ideas-mesh-band"
+why = "the short waves' shape only where the water's grid can draw it: further out they stay in the shading"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = """        o.offset+=d.xyz*w;
+        if(!(fine && c==1 && water_fine_on())){o.slope+=s.xy*att;}"""
+replace = """// aurora-local-patch: sea-local-ideas-mesh-band
+        // the ripples' and the lakes' chop's waves are 2 to 4.5 m long: on
+        // cells past a third of a metre to a metre and a half the grid
+        // cannot draw them, and each vertex took a height of its own, a
+        // peak popping up and down in place. There they are in the slope
+        // (the shading) alone. The grid's cells: scene/water.rs
+        // `lod_params`, twice a level's (the vertices slide onto the next).
+        let lod_q=water_fx.counts.w;
+        let lod_k=select(select(select(32.0,48.0,lod_q==1u),64.0,lod_q==2u),96.0,lod_q>=3u);
+        let lod_cell=max(select(select(0.125,0.25,lod_q==1u),0.5,lod_q==0u),2.0*distance(p,frame.camera_pos.xy)/lod_k);
+        let drawn=select(1.0-smoothstep(0.6,1.4,lod_cell),1.0,c==0);
+        o.offset+=d.xyz*w*drawn;
+        if(!(fine && c==1 && water_fine_on())){o.slope+=s.xy*att;}"""
+
+[[patch]]
+id = "sea-local-ideas-calm-file"
+why = "the hand's calm on the sea grid: the share left by the distance to land or what stands in the water, and its tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/water_calm.rs"]
+source = "files/sea-local-ideas/water_calm.rs"
+
+[[patch]]
+id = "sea-local-ideas-calm-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = """mod water_contacts;"""
+replace = """pub mod water_calm; // aurora-local-patch: sea-local-ideas-calm-mod
+mod water_contacts;"""
+
+[[patch]]
+id = "sea-local-ideas-calm-swell"
+why = "the bake's swell carries the hand, for its calm"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """pub struct Swell {
+    pub toward: Vec2,
+    pub k: f32,
+}"""
+replace = """pub struct Swell {
+    pub toward: Vec2,
+    pub k: f32,
+    // aurora-local-patch: sea-local-ideas-calm-swell
+    /// The sea's height set by hand: its calm goes into the grid
+    /// (water_calm.rs).
+    pub hand: aurora_render::water_sea_hand::SeaHand,
+}"""
+
+[[patch]]
+id = "sea-local-ideas-calm-bake"
+why = "the shelter takes the square of the share the hand leaves"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """    let calm: Vec<f32> = shelter.iter().map(|c| c[0]).collect();
+    let clearance: Vec<f32> = shelter.iter().map(|c| c[1]).collect();"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-bake
+    // the hand's sea (water_calm.rs): the share of the open sea left by
+    // the distance to the land and to what crosses the water (the shelter
+    // at its calmest) and rises out of the waves; with the heights left to
+    // the wind: the grid as it is
+    // (the land as the heights have it: the smoothed wave depth above
+    // keeps water some cells inland)
+    let wet: Vec<f32> = heights.iter().map(|h| h[1] - h[0]).collect();
+    // how high the boxes over each cell rise over its water
+    let mut tops = vec![f32::NEG_INFINITY; SEA_GRID * SEA_GRID];
+    if swell.hand.on() {
+        for b in boxes {
+            let reach = |axis: Vec3| {
+                (0..3)
+                    .map(|k| (b.rotation * Vec3::AXES[k]).dot(axis).abs() * b.half[k])
+                    .sum::<f32>()
+            };
+            let side = Vec2::new(reach(Vec3::X), reach(Vec3::Y));
+            let lo = ((b.center.truncate() - side - origin) / cell).floor().max(Vec2::ZERO);
+            let hi = ((b.center.truncate() + side - origin) / cell)
+                .floor()
+                .min(Vec2::splat(SEA_GRID as f32 - 1.0));
+            if !lo.is_finite() || !hi.is_finite() || hi.cmplt(lo).any() {
+                continue;
+            }
+            let top = b.center.z + reach(Vec3::Z);
+            for y in lo.y as usize..=hi.y as usize {
+                for x in lo.x as usize..=hi.x as usize {
+                    let i = y * SEA_GRID + x;
+                    tops[i] = tops[i].max(top - levels[i]);
+                }
+            }
+        }
+    }
+    // (a crossing with no box over it, a mesh drawn away from its box:
+    // taken as standing out)
+    let hands = super::water_calm::shares(swell.hand, &wet, n, MARGIN, SEA_GRID, cell, |i| {
+        (shelter[i][0] <= CALMEST + 1e-4).then(|| if tops[i].is_finite() { tops[i] } else { f32::INFINITY })
+    });
+    // what stops the sea is a wall on its way, higher than its crests:
+    // calm behind it and inside a room (water_calm.rs `blocked`)
+    let hands = hands.map(|shares| {
+        let open = super::water_calm::blocked(swell.hand, boxes, swell.toward, (origin, cell, SEA_GRID), &levels, |i| {
+            heights[inner(i)][0]
+        });
+        shares.iter().zip(open).map(|(share, open)| share * open).collect::<Vec<f32>>()
+    });
+    let ashore = super::water_calm::shares(swell.hand, &wet, n, MARGIN, SEA_GRID, cell, |_| None);
+    // (the hand's sea is held by its own share alone: upstream's shelter
+    // and the swell's reach are the wind's sea's)
+    let calm: Vec<f32> = shelter
+        .iter()
+        .enumerate()
+        .map(|(i, c)| hands.as_ref().map_or(c[0], |shares| shares[i] * shares[i]))
+        .collect();
+    // (and by no underside: the hand's crests go over a deck and what
+    // stands on it; held under it, they were flattened on their way in as
+    // under a soft ceiling)
+    // (but inside a room, walled in all round: there the crests stay at
+    // the still water, so the sea does not come in over the floor;
+    // `AURORA_DEMO_SEA_ROOMS=0` leaves rooms open, to compare)
+    let rooms = if hands.is_some() && std::env::var("AURORA_DEMO_SEA_ROOMS").is_ok_and(|v| v.trim() == "0") {
+        Vec::new()
+    } else {
+        super::water_calm::cores(
+            &super::water_calm::enclosed(swell.hand, boxes, (origin, cell, SEA_GRID), &levels, |i| heights[inner(i)][0]),
+            SEA_GRID,
+        )
+    };
+    let clearance: Vec<f32> = shelter
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match hands {
+            Some(_) if rooms.get(i).copied().unwrap_or(false) => 0.0,
+            Some(_) => OVERHEAD,
+            None => c[1],
+        })
+        .collect();"""
+
+[[patch]]
+id = "sea-local-ideas-calm-rooms"
+why = "the hand's crests are held inside a room only: its hold does not spread over the sea around, as a deck's does"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """    let clearance = ramp(&lowest(&clearance, SEA_GRID), SEA_GRID, CLEARANCE_RISE);"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-rooms
+    let clearance = if hands.is_some() {
+        clearance
+    } else {
+        ramp(&lowest(&clearance, SEA_GRID), SEA_GRID, CLEARANCE_RISE)
+    };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-rooms-sharp"
+why = "and is not smoothed over the cells around: a room is a block, the sea beside it is the open sea's"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """    let (calm, clearance) = (smooth(&calm, SEA_GRID, 1), smooth(&clearance, SEA_GRID, 1));"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-rooms-sharp
+    // (nor is the shelter of a wall: smoothed, it took the foam off the
+    // water in front of the wall, where the wave breaks white on it)
+    let (calm, clearance) = if hands.is_some() {
+        (calm, clearance)
+    } else {
+        (smooth(&calm, SEA_GRID, 1), smooth(&clearance, SEA_GRID, 1))
+    };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-reach"
+why = "and the swell's reach the share itself"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """            let [r, k] = aurora_render::water_effects::quantize_exposure(reach[inner(i)], chop[inner(i)]);"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-reach
+            // (the long swell is held by the land alone, by the share left
+            // at its edge: the water at a wall's rim rises and falls with
+            // the sea around)
+            let reached = ashore.as_ref().map_or(reach[inner(i)], |ashore| ashore[i]);
+            let [r, k] = aurora_render::water_effects::quantize_exposure(reached, chop[inner(i)]);"""
+
+[[patch]]
+id = "sea-local-ideas-calm-test-swell"
+why = "goes with sea-local-ideas-calm-swell: the tests' swell names the hand"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """    const SWELL: Swell = Swell { toward: Vec2::X, k: 0.1 };"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-test-swell
+    const SWELL: Swell = Swell {
+        toward: Vec2::X,
+        k: 0.1,
+        hand: aurora_render::water_sea_hand::SeaHand::OFF,
+    };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-test-island"
+why = "the same in the island's test"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """        let swell = Swell {
+            toward: Vec2::new(0.8, 0.6),
+            k: 0.08,
+        };"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-test-island
+        let swell = Swell {
+            toward: Vec2::new(0.8, 0.6),
+            k: 0.08,
+            hand: aurora_render::water_sea_hand::SeaHand::OFF,
+        };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-test-east"
+why = "the same in the eastward swell's test"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """        let swell = Swell { toward: Vec2::X, k: 0.08 };"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-test-east
+        let swell = Swell {
+            toward: Vec2::X,
+            k: 0.08,
+            hand: aurora_render::water_sea_hand::SeaHand::OFF,
+        };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-test"
+why = "the calm in the baked grid: the open sea untouched, the shore calmed, nothing changed with the hand off"
+paths = ["crates/aurora-viewer/src/scene/water_shelter.rs"]
+op = "literal"
+find = """    #[test]
+    fn the_clearance_rises_gently_away_from_a_deck() {"""
+replace = """// aurora-local-patch: sea-local-ideas-calm-test
+    /// The hand's calm in the grid: with the heights left to the wind the
+    /// grid is the one without it; set, the sea's reach and shelter fall
+    /// towards the land and stay whole in open water.
+    #[test]
+    fn the_hands_calm_goes_into_the_grid_and_only_when_asked() {
+        use aurora_render::water_sea_hand::SeaHand;
+        // an island of 40 m in the middle of deep water
+        let island = |p: Vec2| {
+            let r = p.distance(Vec2::splat(256.0));
+            [if r < 40.0 { 22.0 } else { 0.0 }, 20.0]
+        };
+        let bake = |hand: SeaHand| sea_grid(Vec2::ZERO, 512.0, island, &[], Vec2::ZERO, Swell { hand, ..SWELL });
+        let plain = bake(SeaHand::OFF);
+        let waiting = bake(SeaHand {
+            calm_reach: 60.0,
+            calm_edge: 0.0,
+            ..SeaHand::OFF
+        });
+        assert_eq!(plain, waiting, "no heights by hand: no calm of the hand's");
+        let calmed = bake(SeaHand {
+            up: 1.0,
+            down: 1.0,
+            calm_reach: 60.0,
+            calm_edge: 0.0,
+            ..SeaHand::OFF
+        });
+        let cell = |g: &[[f32; 6]], x: f32, y: f32| g[(y / 4.0) as usize * SEA_GRID + (x / 4.0) as usize];
+        // far upwind of the island (the swell travels +x): all of the sea
+        let (open, was) = (cell(&calmed, 40.0, 256.0), cell(&plain, 40.0, 256.0));
+        assert!(open[4] >= was[4] && open[1] == was[1] && open[5] == was[5], "{open:?} {was:?}");
+        // 12 m off its upwind shore: less of the swell, calmer water
+        let (near, was) = (cell(&calmed, 204.0, 256.0), cell(&plain, 204.0, 256.0));
+        assert!(near[4] < 0.5 * was[4] && near[1] < 0.5 * was[1], "{near:?} {was:?}");
+        // half way out: between the two
+        let (mid, was) = (cell(&calmed, 186.0, 256.0), cell(&plain, 186.0, 256.0));
+        assert!(mid[4] > near[4] && mid[4] < was[4], "{mid:?} {was:?}");
+        // the depth is the grid's own; the swell keeps its pace over the
+        // shallows and the land (never further behind than the wind's)
+        assert!(calmed.iter().zip(&plain).all(|(a, b)| a[0] == b[0] && a[3] <= b[3] + 0.01));
+    }
+
+    #[test]
+    fn the_clearance_rises_gently_away_from_a_deck() {"""
+
+[[patch]]
+id = "sea-local-ideas-calm-scene"
+why = "the scene's bake takes the hand from the sea's driver"
+paths = ["crates/aurora-viewer/src/scene/water_effects.rs"]
+op = "literal"
+find = """                    let swell = super::water_shelter::Swell {
+                        toward: Vec2::new(sea.trains[0][0], sea.trains[0][1]),
+                        k: sea.trains[0][2],
+                    };"""
+replace = """let swell = super::water_shelter::Swell {
+                        toward: Vec2::new(sea.trains[0][0], sea.trains[0][1]),
+                        k: sea.trains[0][2],
+                        hand: self.sea.hand(), // aurora-local-patch: sea-local-ideas-calm-scene
+                    };"""
+
+[[patch]]
+id = "sea-local-ideas-calm-signature"
+why = "a change of the calm bakes the grid again (to a metre and a hundredth)"
+paths = ["crates/aurora-viewer/src/scene/water_effects.rs"]
+op = "literal"
+find = """                                ((swell.k.max(1e-4).ln() / 1.25f32.ln()).round() as i32).hash(h);"""
+replace = """((swell.k.max(1e-4).ln() / 1.25f32.ln()).round() as i32).hash(h);
+                                // aurora-local-patch: sea-local-ideas-calm-signature
+                                if swell.hand.on() {
+                                    let hand = swell.hand.checked();
+                                    (hand.calm_reach.round() as i32).hash(h);
+                                    ((hand.calm_edge * 100.0).round() as i32).hash(h);
+                                    // (what rises out of the crests calms)
+                                    ((hand.up * 4.0).round() as i32).hash(h);
+                                }"""
+
+[[patch]]
+id = "sea-local-ideas-tune-panel"
+why = "the Sea panel's tune names the hand (set by the hand's own card)"
+paths = ["crates/aurora-viewer/src/weather/sea.rs"]
+op = "literal"
+find = """            max_height: if max_height.is_finite() && max_height < self.limit_top() {
+                max_height.max(0.1)
+            } else {
+                f32::INFINITY
+            },
+        }"""
+replace = """max_height: if max_height.is_finite() && max_height < self.limit_top() {
+                max_height.max(0.1)
+            } else {
+                f32::INFINITY
+            },
+            // aurora-local-patch: sea-local-ideas-tune-panel
+            // (the switches whose change the sea crosses over smoothly)
+            hand: aurora_render::water_sea_hand::SeaHand {
+                switches: u32::from(self.extreme) | ((self.source as u32) << 1),
+                ..aurora_render::water_sea_hand::SeaHand::OFF
+            },
+        }"""
+
+[[patch]]
+id = "sea-local-ideas-card-file"
+why = "the Sea page's card, the settings as the renderer takes them, and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/environment/sea_hand.rs"]
+source = "files/sea-local-ideas/sea_hand.rs"
+
+[[patch]]
+id = "sea-local-ideas-card-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/ui/environment.rs"]
+op = "literal"
+find = """mod sea;"""
+replace = """mod sea;
+pub(crate) mod sea_hand; // aurora-local-patch: sea-local-ideas-card-mod"""
+
+[[patch]]
+id = "sea-local-ideas-card-narrow"
+why = "the card under the limits, one column"
+paths = ["crates/aurora-viewer/src/ui/environment/sea.rs"]
+op = "literal"
+find = """        limits_card(ui, p, s);
+        wet_card(ui, p, water);
+        return;"""
+replace = """limits_card(ui, p, s);
+        super::sea_hand::hand_card(ui, p, water); // aurora-local-patch: sea-local-ideas-card-narrow
+        wet_card(ui, p, water);
+        return;"""
+
+[[patch]]
+id = "sea-local-ideas-card-wide"
+why = "and in two columns"
+paths = ["crates/aurora-viewer/src/ui/environment/sea.rs"]
+op = "literal"
+find = """            limits_card(&mut col, p, s);
+        }"""
+replace = """limits_card(&mut col, p, s);
+            // aurora-local-patch: sea-local-ideas-card-wide
+            col.add_space(4.0);
+            super::sea_hand::hand_card(&mut col, p, water);
+        }"""
+
+[[patch]]
+id = "sea-local-ideas-tune-app"
+why = "the saved values reach the sea each frame"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """            let tune = self.settings.sea.tune();"""
+replace = """// aurora-local-patch: sea-local-ideas-tune-app
+            let tune = crate::ui::environment::sea_hand::tune(
+                crate::demo::water::sea_tune(self.demo, self.settings.sea.tune()),
+                &crate::demo::water::sea_hand(self.demo, &self.settings.water_effects),
+            );"""
+
+[[patch]]
+id = "sea-local-ideas-demo"
+why = "the demo's sea modes can set the hand for one launch"
+paths = ["crates/aurora-viewer/src/demo_water.rs"]
+op = "literal"
+find = """/// The wind over the demo's water (m/s, blowing toward). The `sea` modes"""
+replace = """// aurora-local-patch: sea-local-ideas-demo
+/// `AURORA_DEMO_SEA_HAND=<troughs m>,<crests m>[,<width>[,<attack>[,<calm
+/// from m>[,<left at the edge>[,<ride 0|1>[,<transition s>]]]]]]`, in the
+/// demo's `sea` modes:
+/// the values of the Sea page's "Waves by hand" card for this launch
+/// (ui/environment/sea_hand.rs); a value left out is the saved one. The
+/// settings themselves are left as they are, they are every viewer's: the
+/// card goes on showing the saved values.
+/// `AURORA_DEMO_SEA_OFF=<from s>,<to s>`: the sea is switched off between
+/// those seconds after the launch (it sinks flat and rises again over the
+/// transition time), the same way.
+pub fn sea_hand(demo: bool, saved: &crate::settings::WaterEffectsSettings) -> std::borrow::Cow<'_, crate::settings::WaterEffectsSettings> {
+    static HAND: OnceLock<Option<Vec<Option<f32>>>> = OnceLock::new();
+    let hand = HAND.get_or_init(|| {
+        mode().filter(|m| m.contains("sea"))?;
+        let hand = std::env::var("AURORA_DEMO_SEA_HAND").ok()?;
+        Some(
+            hand.split(',')
+                .map(|x| x.trim().parse().ok().filter(|v: &f32| v.is_finite()))
+                .collect(),
+        )
+    });
+    let Some(n) = hand.as_ref().filter(|_| demo) else {
+        return std::borrow::Cow::Borrowed(saved);
+    };
+    let at = |i: usize, or: f32| n.get(i).copied().flatten().unwrap_or(or);
+    let mut w = saved.clone();
+    w.ocean_depth = at(0, w.ocean_depth);
+    w.ocean_up = at(1, w.ocean_up);
+    w.ocean_wide = at(2, w.ocean_wide);
+    w.ocean_splash = at(3, w.ocean_splash);
+    w.calm_reach = at(4, w.calm_reach);
+    w.calm_edge = at(5, w.calm_edge);
+    w.ocean_ride = at(6, if w.ocean_ride { 1.0 } else { 0.0 }) > 0.5;
+    w.sea_shift = at(7, w.sea_shift);
+    static OFF: OnceLock<Option<(f32, f32, std::time::Instant)>> = OnceLock::new();
+    let off = OFF.get_or_init(|| {
+        let v = std::env::var("AURORA_DEMO_SEA_OFF").ok()?;
+        let (from, to) = v.split_once(',')?;
+        Some((from.trim().parse().ok()?, to.trim().parse().ok()?, std::time::Instant::now()))
+    });
+    if let Some((from, to, start)) = off
+        && (*from..*to).contains(&start.elapsed().as_secs_f32())
+    {
+        w.waves = false;
+    }
+    std::borrow::Cow::Owned(w)
+}
+
+/// `AURORA_DEMO_SEA_TUNE=<swell>,<chop>,<fetch km>,<crests>,<foam>,<spray>`
+/// (scales: 1 is 100 %), in the demo's `sea` modes: the Sea page's shape
+/// sliders for this launch, past their ranges too (as "Extreme waves"
+/// allows); a value left out is the saved one. Nothing is saved.
+pub fn sea_tune(demo: bool, tune: aurora_render::water_sea::SeaTune) -> aurora_render::water_sea::SeaTune {
+    static TUNE: OnceLock<Option<Vec<Option<f32>>>> = OnceLock::new();
+    let asked = TUNE.get_or_init(|| {
+        mode().filter(|m| m.contains("sea"))?;
+        let v = std::env::var("AURORA_DEMO_SEA_TUNE").ok()?;
+        Some(
+            v.split(',')
+                .map(|x| x.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v >= 0.0))
+                .collect(),
+        )
+    });
+    let Some(n) = asked.as_ref().filter(|_| demo) else {
+        return tune;
+    };
+    let at = |i: usize, or: f32| n.get(i).copied().flatten().unwrap_or(or);
+    aurora_render::water_sea::SeaTune {
+        swell: at(0, tune.swell),
+        chop: at(1, tune.chop),
+        fetch: at(2, tune.fetch / 1000.0) * 1000.0,
+        choppiness: at(3, tune.choppiness),
+        foam: at(4, tune.foam),
+        spray: at(5, tune.spray),
+        ..tune
+    }
+}
+
+/// The wind over the demo's water (m/s, blowing toward). The `sea` modes"""
+
+[[patch]]
+id = "sea-local-ideas-demo-walls"
+why = "a demo scene for what stops the hand's sea: a tall wall, a low one, a closed room, an open shed, a low platform"
+paths = ["crates/aurora-viewer/src/demo_water.rs"]
+op = "literal"
+find = """        if mode.contains("sea-roof") {
+            let stone = [0.42, 0.42, 0.44, 1.0];"""
+replace = """// aurora-local-patch: sea-local-ideas-demo-walls
+        // `sea-walls`: in the open sea, across a swell from the west
+        // (`AURORA_DEMO_SEA_WIND=<speed>,270`), from south to north: a
+        // wall 8 m over the water, one 1.5 m over it, a closed room and a
+        // shed (a roof on posts) with their floors 0.75 m over the water,
+        // and a low platform someone stands on. The hand's sea stops only
+        // behind the tall wall and inside the room (scene/water_calm.rs).
+        if mode.contains("sea-walls") {
+            let stone = [0.42, 0.42, 0.44, 1.0];
+            parts.push((99700, Vec3::new(10.0, 76.0, 22.0), Vec3::new(1.0, 10.0, 12.0), stone));
+            parts.push((99701, Vec3::new(10.0, 90.0, 19.5), Vec3::new(1.0, 10.0, 4.0), stone));
+            for (n, y) in [106.0f32, 122.0].into_iter().enumerate() {
+                let id = 99702 + n as u32 * 8;
+                parts.push((id, Vec3::new(10.0, y, 20.6), Vec3::new(8.0, 8.0, 0.3), wood));
+                parts.push((id + 1, Vec3::new(10.0, y, 26.15), Vec3::new(8.6, 8.6, 0.3), wood));
+                // the room's walls, the shed's posts
+                let sides = if n == 0 {
+                    [
+                        (Vec3::new(6.0, y, 22.0), Vec3::new(0.4, 8.0, 8.0)),
+                        (Vec3::new(14.0, y, 22.0), Vec3::new(0.4, 8.0, 8.0)),
+                        (Vec3::new(10.0, y - 4.0, 22.0), Vec3::new(8.0, 0.4, 8.0)),
+                        (Vec3::new(10.0, y + 4.0, 22.0), Vec3::new(8.0, 0.4, 8.0)),
+                    ]
+                } else {
+                    [
+                        (Vec3::new(6.2, y - 3.8, 22.0), Vec3::new(0.4, 0.4, 8.0)),
+                        (Vec3::new(13.8, y - 3.8, 22.0), Vec3::new(0.4, 0.4, 8.0)),
+                        (Vec3::new(6.2, y + 3.8, 22.0), Vec3::new(0.4, 0.4, 8.0)),
+                        (Vec3::new(13.8, y + 3.8, 22.0), Vec3::new(0.4, 0.4, 8.0)),
+                    ]
+                };
+                for (k, (at, size)) in sides.into_iter().enumerate() {
+                    parts.push((id + 2 + k as u32, at, size, stone));
+                }
+            }
+            parts.push((99718, Vec3::new(10.0, 138.0, 19.6), Vec3::new(5.0, 5.0, 2.0), stone));
+        }
+        if mode.contains("sea-roof") {
+            let stone = [0.42, 0.42, 0.44, 1.0];"""
+
+[[patch]]
+id = "sea-local-ideas-demo-walls-avatar"
+why = "and who stands on the platform"
+paths = ["crates/aurora-viewer/src/demo_water.rs"]
+op = "literal"
+find = """        objects.push(avatar);
+    }
+    if let Some(handle) = world.main_region {"""
+replace = '''objects.push(avatar);
+    }
+    // aurora-local-patch: sea-local-ideas-demo-walls-avatar
+    if mode.contains("sea-walls") {
+        // (the platform's top is 20.6 m)
+        let mut avatar = super::action_avatar(false);
+        avatar.local_id = 99719;
+        avatar.full_id = Uuid::from_u128(99719);
+        avatar.position = Vec3::new(10.0, 138.0, 20.6 + avatar.scale.z.abs() * 0.5);
+        avatar.name_values = "FirstName STRING RW SV Platform\nLastName STRING RW SV Demo".into();
+        objects.push(avatar);
+    }
+    if let Some(handle) = world.main_region {'''
+
+[[patch]]
+id = "sea-local-ideas-demo-eye"
+why = "the demo's camera anywhere over its sea, for pictures of the open water"
+paths = ["crates/aurora-viewer/src/demo_water.rs"]
+op = "literal"
+find = """            (Vec3::new(39.0, 108.0, 25.0), Vec3::new(60.0, 131.0, 19.4))
+        };
+        camera.set_view(eye, target, &mut world.agent, &settings.camera);"""
+replace = """(Vec3::new(39.0, 108.0, 25.0), Vec3::new(60.0, 131.0, 19.4))
+        };
+        // aurora-local-patch: sea-local-ideas-demo-eye
+        // `AURORA_DEMO_SEA_EYE=<x>,<y>,<z>,<x>,<y>,<z>`: the camera and the
+        // point it looks at, in place of the mode's own
+        let (eye, target) = std::env::var("AURORA_DEMO_SEA_EYE")
+            .ok()
+            .map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<f32>>())
+            .filter(|n| n.len() == 6 && n.iter().all(|x| x.is_finite()))
+            .map_or((eye, target), |n| (Vec3::new(n[0], n[1], n[2]), Vec3::new(n[3], n[4], n[5])));
+        camera.set_view(eye, target, &mut world.agent, &settings.camera);"""
+
+[[patch]]
+id = "sea-local-ideas-demo-doc"
+why = "its line in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_DEMO_SEA_SHAPE=[^\n]*$'
+replace = '''\g<0>
+| `AURORA_DEMO_SEA_HAND=<troughs m>,<crests m>[,<width>[,<attack>[,<calm from m>[,<left at the edge>[,<ride 0\|1>[,<transition s>]]]]]]` | With the `:sea` modes: the values of the Sea page's "Waves by hand" card for this launch only (the saved settings and the card stay as they are); the `:sea-walls` mode adds a tall wall, a low one, a closed room, an open shed and a platform someone stands on in the open sea, for what stops the sea set by hand (use a wind from the west, `AURORA_DEMO_SEA_WIND=<speed>,270`); `AURORA_DEMO_SEA_ROOMS=0` lets the sea into closed rooms, to compare; `AURORA_DEMO_SEA_OFF=<from s>,<to s>` switches the sea off between those seconds after the launch, to see it sink flat and rise again over the transition time; `AURORA_DEMO_SEA_TUNE=<swell>,<chop>,<fetch km>,<crests>,<foam>,<spray>` the Sea page's shape sliders the same way (1 is 100 %, past their ranges too); `AURORA_DEMO_SEA_EYE=<x>,<y>,<z>,<x>,<y>,<z>` puts the camera and the point it looks at anywhere over the demo's sea (local patch set) <!-- // aurora-local-patch: sea-local-ideas-demo-doc --> |'''
+
+[[patch]]
+id = "sea-local-ideas-surf-file"
+why = "a body on the sea with its own weight: never under it, thrown, landing, carried by a steep face; and its tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/movement/water_surf.rs"]
+source = "files/sea-local-ideas/water_surf.rs"
+
+[[patch]]
+id = "sea-local-ideas-surf-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/movement.rs"]
+op = "literal"
+find = """pub mod water_ride;"""
+replace = """pub mod water_ride;
+pub mod water_surf; // aurora-local-patch: sea-local-ideas-surf-mod"""
+
+[[patch]]
+id = "sea-local-ideas-surf-scene-file"
+why = "which avatars are at the surface, and the sea read under them"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/water_surf.rs"]
+source = "files/sea-local-ideas/scene_water_surf.rs"
+
+[[patch]]
+id = "sea-local-ideas-surf-scene-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = """pub mod water_spindrift;"""
+replace = """pub mod water_spindrift;
+pub mod water_surf; // aurora-local-patch: sea-local-ideas-surf-scene-mod"""
+
+[[patch]]
+id = "sea-local-ideas-surf-own"
+why = "whether our own avatar is at the surface, as the float decided"
+paths = ["crates/aurora-viewer/src/movement/water_float.rs"]
+op = "literal"
+find = """    pub fn offset(&self) -> f32 {
+        self.z
+    }"""
+replace = """pub fn offset(&self) -> f32 {
+        self.z
+    }
+
+    // aurora-local-patch: sea-local-ideas-surf-own
+    /// Whether `at_surface` last found our avatar at the surface.
+    pub fn surfaced(&self) -> bool {
+        self.surface
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-surf-dz"
+why = "the drawn avatar takes the sea's height with its own weight"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = """        float + self.water_ride.standing(id).z
+    }"""
+replace = """// aurora-local-patch: sea-local-ideas-surf-dz
+        // on top of the sea with its own weight (movement/water_surf.rs),
+        // which takes over from the float above as it is taken up; never
+        // for ourselves in a teleport or on a seat
+        let ours_out = *id == self.agent_id && (self.teleporting || !self.movement_complete || self.agent.is_sitting());
+        let float = match self.water_ride.surf.shift(id) {
+            Some((shift, share)) if !ours_out => float * (1.0 - share) + shift.z,
+            _ => float,
+        };
+        float + self.water_ride.standing(id).z
+    }"""
+
+[[patch]]
+id = "sea-local-ideas-surf-shift"
+why = "and what a steep face carries it sideways"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = """        self.water_ride.standing(id).with_z(self.water_visual_dz(id))"""
+replace = """// aurora-local-patch: sea-local-ideas-surf-shift
+        let carried = self.water_ride.surf.shift(id).map_or(Vec3::ZERO, |s| s.0);
+        (self.water_ride.standing(id) + carried).with_z(self.water_visual_dz(id))"""
+
+[[patch]]
+id = "sea-local-ideas-surf-off"
+why = "with the waves off nothing is kept"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """    if !settings.enabled || !settings.waves {
+        for id in world.water_ride.clear() {"""
+replace = """if !settings.enabled || !settings.waves {
+        // aurora-local-patch: sea-local-ideas-surf-off
+        world.water_ride.surf.clear();
+        world.water_ride.buoys.clear();
+        for id in world.water_ride.clear() {"""
+
+[[patch]]
+id = "sea-local-ideas-buoy-take"
+why = "the floating objects' own weight, out for the loop"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """    let mut targets = Vec::new();
+    let mut hulls = Vec::new();"""
+replace = """let mut targets = Vec::new();
+    let mut hulls = Vec::new();
+    // aurora-local-patch: sea-local-ideas-buoy-take
+    let weighed = world.water_ride.keyframed.on;
+    let mut buoys = std::mem::take(&mut world.water_ride.buoys);"""
+
+[[patch]]
+id = "sea-local-ideas-buoy"
+why = "a floating object goes up and down with its own weight: it can drop when the water falls away"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """        let heave = (sea_at(c) * 2.0 + bow + stern + port + starboard) / 6.0;"""
+replace = """let heave = (sea_at(c) * 2.0 + bow + stern + port + starboard) / 6.0;
+        // aurora-local-patch: sea-local-ideas-buoy
+        let heave = if weighed { buoys.heave(o.full_id, time, heave) } else { heave };"""
+
+[[patch]]
+id = "sea-local-ideas-buoy-back"
+why = "and back"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """    let keep: Vec<_> = targets.iter().map(|t| t.0).collect();"""
+replace = """// aurora-local-patch: sea-local-ideas-buoy-back
+    buoys.sweep(time);
+    world.water_ride.buoys = buoys;
+    let keep: Vec<_> = targets.iter().map(|t| t.0).collect();"""
+
+[[patch]]
+id = "sea-local-ideas-surf-run"
+why = "the avatars at the surface advance with the rides"
+paths = ["crates/aurora-viewer/src/scene/water_ride.rs"]
+op = "literal"
+find = """    world.water_ride.stand(&on, time);
+}"""
+replace = """world.water_ride.stand(&on, time);
+    // aurora-local-patch: sea-local-ideas-surf-run
+    super::water_surf::update(world, settings, sea, ground, time, eye);
+}"""
+
+[[patch]]
+id = "sea-local-ideas-heave-most"
+why = "with the switch on a floating object follows a sea as high as the hand's"
+paths = ["crates/aurora-viewer/src/movement/water_ride.rs"]
+op = "literal"
+find = """        let heave = if heave.is_finite() {
+            heave.clamp(-MAX_HEAVE, MAX_HEAVE)
+        } else {
+            0.0
+        };"""
+replace = """// aurora-local-patch: sea-local-ideas-heave-most
+        let most = self.keyframed.heave_most(MAX_HEAVE);
+        let heave = if heave.is_finite() { heave.clamp(-most, most) } else { 0.0 };"""
+
+[[patch]]
+id = "sea-local-ideas-text-en"
+why = "the card's labels and help (en)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-sea-extreme-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: sea-local-ideas-text-en
+ui-sea-hand = Waves by hand
+ui-sea-hand-on = The heights below set the sea. The wind keeps its direction, and higher waves are longer and faster, as on a real sea
+ui-sea-hand-off = Both heights at 0: the wind sets the sea
+ui-sea-hand-down = Troughs
+ui-sea-hand-down-tip = How deep the troughs go under the still water level. With both heights at 0 the wind decides the sea
+ui-sea-hand-up = Crests
+ui-sea-hand-up-tip = How high the crests stand over the still water level. At 0 the waves stay under it. The height limit above holds these heights too
+ui-sea-hand-wide = Wave width
+ui-sea-hand-wide-tip = How wide the waves are for their height. Higher waves are already wider; above 100% they roll longer still, below they are shorter and steeper
+ui-sea-hand-splash = Wave attack
+ui-sea-hand-splash-tip = How hard the waves break: the spray they throw, their foam and the sharpness of their crests. 100% is the sea's own
+ui-sea-hand-calm-none = No calm
+ui-sea-hand-calm-reach = Calm from
+ui-sea-hand-calm-reach-tip = How far from the land and from objects standing in the water the waves begin to calm
+ui-sea-hand-calm-edge = Waves left at the edge
+ui-sea-hand-calm-edge-tip = How much of the waves' height is left where the water meets the land or an object. The waves fall smoothly to this share from the distance above
+ui-sea-hand-ride = Moving objects ride the waves
+ui-sea-hand-ride-tip = Physical objects and your avatar always ride the sea. With this on, objects that move without physics, such as scripted boats, ride it too, and avatars at the surface stay on top of the waves: a wave can throw them into the air and a steep face carries them. Drawn on this viewer only
+ui-sea-hand-shift = Transition time
+ui-sea-hand-shift-tip = How long the sea takes to follow a change: to sink to still water when enhanced water effects or their waves are switched off, to rise again when they are switched on, and to cross over when "Extreme waves", "Waves from" or the heights set by hand change. 0 changes it at once.'''
+
+[[patch]]
+id = "sea-local-ideas-text-fr"
+why = "the card's labels and help (fr)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-sea-extreme-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: sea-local-ideas-text-fr
+ui-sea-hand = Vagues à la main
+ui-sea-hand-on = Les hauteurs ci-dessous règlent la mer. Le vent garde sa direction, et des vagues plus hautes sont plus longues et plus rapides, comme sur une vraie mer
+ui-sea-hand-off = Les deux hauteurs à 0 : le vent règle la mer
+ui-sea-hand-down = Creux
+ui-sea-hand-down-tip = La profondeur des creux sous le niveau de l'eau calme. Avec les deux hauteurs à 0, le vent décide de la mer
+ui-sea-hand-up = Crêtes
+ui-sea-hand-up-tip = La hauteur des crêtes au-dessus du niveau de l'eau calme. À 0, les vagues restent dessous. La hauteur maximale ci-dessus limite aussi ces hauteurs
+ui-sea-hand-wide = Largeur des vagues
+ui-sea-hand-wide-tip = La largeur des vagues pour leur hauteur. Des vagues plus hautes sont déjà plus larges ; au-dessus de 100 % elles s'allongent encore, en dessous elles sont plus courtes et plus raides
+ui-sea-hand-splash = Attaque des vagues
+ui-sea-hand-splash-tip = La force avec laquelle les vagues déferlent : les embruns qu'elles projettent, leur écume et le tranchant de leurs crêtes. 100 % est celle de la mer
+ui-sea-hand-calm-none = Aucun calme
+ui-sea-hand-calm-reach = Calme à partir de
+ui-sea-hand-calm-reach-tip = La distance à la terre et aux objets posés dans l'eau à partir de laquelle les vagues commencent à se calmer
+ui-sea-hand-calm-edge = Vagues restantes au bord
+ui-sea-hand-calm-edge-tip = La part de la hauteur des vagues qui reste là où l'eau touche la terre ou un objet. Les vagues baissent en douceur jusqu'à cette part depuis la distance ci-dessus
+ui-sea-hand-ride = Les objets en mouvement suivent les vagues
+ui-sea-hand-ride-tip = Les objets physiques et votre avatar suivent toujours la mer. Activé, les objets qui bougent sans physique, comme les bateaux scriptés, la suivent aussi, et les avatars à la surface restent au-dessus des vagues : une vague peut les projeter en l'air et une face raide les emporte. Dessiné sur ce client seulement
+ui-sea-hand-shift = Durée de transition
+ui-sea-hand-shift-tip = Le temps que met la mer à suivre un changement : s’aplanir quand les effets d’eau améliorés ou leurs vagues sont désactivés, se relever quand ils sont réactivés, et passer de l’une à l’autre quand « Vagues extrêmes », le vent qui lève les vagues ou les hauteurs réglées à la main changent. À 0, le changement est immédiat.'''
+
+[[patch]]
+id = "sea-local-ideas-text-ja"
+why = "the card's labels and help (ja)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-sea-extreme-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: sea-local-ideas-text-ja
+ui-sea-hand = 手動の波
+ui-sea-hand-on = 下の高さで海が決まります。風向きはそのままで、本物の海のように、高い波ほど長く速くなります
+ui-sea-hand-off = 高さが両方とも０のときは、風が海を決めます
+ui-sea-hand-down = 波の谷
+ui-sea-hand-down-tip = 静かな水面より下に、波の谷がどこまで下がるかです。高さが両方とも０のときは、風が海を決めます
+ui-sea-hand-up = 波の頂
+ui-sea-hand-up-tip = 静かな水面より上に、波の頂がどこまで上がるかです。０では波が水面より下にとどまります。上の「高さの上限」は、ここの高さにも適用されます
+ui-sea-hand-wide = 波の幅
+ui-sea-hand-wide-tip = 高さに対する波の幅です。高い波はもともと幅も広くなります。１００％より上ではさらに長くうねり、下では短く急な波になります
+ui-sea-hand-splash = 波の勢い
+ui-sea-hand-splash-tip = 波が砕ける強さです。飛ぶしぶき、泡、波の頂の鋭さが変わります。１００％が海そのままです
+ui-sea-hand-calm-none = 静まりなし
+ui-sea-hand-calm-reach = 静まり始める距離
+ui-sea-hand-calm-reach-tip = 陸や水の中に立つオブジェクトから、どれだけ離れたところで波が静まり始めるかです
+ui-sea-hand-calm-edge = 岸に残る波
+ui-sea-hand-calm-edge-tip = 水が陸やオブジェクトに触れるところで、波の高さがどれだけ残るかです。上の距離からこの割合まで、なめらかに下がります
+ui-sea-hand-ride = 動くオブジェクトを波に乗せる
+ui-sea-hand-ride-tip = 物理オブジェクトと自分のアバターは、いつも海に乗ります。オンにすると、スクリプトで動くボートのような、物理を使わずに動くオブジェクトも乗ります。水面にいるアバターは、いつも波の上にとどまります。波に空中へ投げ上げられたり、急な波の面に運ばれたりします。このビューアでの表示だけです
+ui-sea-hand-shift = 切り替え時間
+ui-sea-hand-shift-tip = 海が変更に追いつくまでの時間です。強化された水面のエフェクトや波をオフにすると静かな水面まで沈み、オンにすると再び立ち上がります。「極端な波」、波を起こす風、手動の高さを変えたときもなめらかに移ります。０ではすぐに切り替わります。'''

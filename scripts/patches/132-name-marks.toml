@@ -1,0 +1,351 @@
+# What follows a resident's name, in one place: ui/name_marks.rs draws the
+# staff's tag (ui/staff.rs) and then a robot for a scripted agent (a bot, as
+# the grid names it in the metadata of its instant messages). The windows
+# that drew the staff's tag call it instead, one line each: People (Nearby,
+# its compact rows, the radar table, Friends, Recent, Contact sets), the
+# Conversations window (a message's author in threads, bubbles and the
+# console, a conversation's header and head) and the profile (both styles).
+# The Aurora name plates carry a robot badge in their badge row (its
+# capacity one more). Display only: the robot never goes into a name
+# string (names are copied, sorted, searched, logged and compared by RLVa),
+# and window titles, toasts, the clipboard and the log get nothing. A row
+# whose name RLVa hides shows no mark, as for the staff. The icon is
+# Tabler's outline `robot` (no filled one exists), in the palette's muted
+# colour, with "Scripted agent (bot)" under the pointer. Not in this patch:
+# the classic name tags (their lines carry no flag to the painter), group
+# members, voice lists, the avatar picker, pay, the IM sidebar, land and
+# inventory names.
+#
+# Needs patch 131-scripted-agent-flag: world::scripted_agents::is_bot (the
+# flag), and its AURORA_DEMO_BOTS for the demo.
+
+[[patch]]
+id = "name-marks-module"
+why = "the shared unit for what follows a name"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/name_marks.rs"]
+source = "files/name-marks/name_marks.rs"
+
+[[patch]]
+id = "name-marks-mod"
+why = "the module of the interface"
+paths = ["crates/aurora-viewer/src/ui/mod.rs"]
+op = "regex"
+pattern = '^pub mod nameplate;$'
+replace = '''pub mod name_marks; // aurora-local-patch: name-marks-mod
+\g<0>'''
+
+[[patch]]
+id = "name-marks-icon-file"
+why = "the crate embeds a subset of Tabler: add outline robot from assets/tabler-icons"
+op = "add_file"
+paths = ["crates/aurora-viewer/assets/icons/tabler/outline/robot.svg"]
+source = "files/name-marks/robot.svg"
+
+[[patch]]
+id = "name-marks-icon"
+why = "embed Tabler's outline robot (not used for another function)"
+paths = ["crates/aurora-viewer/src/ui/icons.rs"]
+op = "literal"
+find = '''    "route",
+    "rss",
+'''
+replace = '''"robot", // aurora-local-patch: name-marks-icon
+    "route",
+    "rss",
+'''
+
+# --- People
+
+[[patch]]
+id = "name-marks-people-type"
+why = "a row's name takes the marks instead of the staff mark alone"
+paths = ["crates/aurora-viewer/src/ui/people/rows.rs", "crates/aurora-viewer/src/ui/people/sets.rs"]
+op = "regex"
+pattern = '^([ \t]*)mark: Option<crate::world::staff::Mark>,$'
+replace = '\1mark: crate::ui::name_marks::Marks, // aurora-local-patch: name-marks-people-type'
+expect = 2
+
+[[patch]]
+id = "name-marks-people-room"
+why = "the room Near you keeps after a name is the marks'"
+paths = ["crates/aurora-viewer/src/ui/people/nearby.rs"]
+op = "regex"
+pattern = 'mark: Option<crate::world::staff::Mark>, (font: f32, width: f32\) -> f32 \{)$'
+replace = '''mark: crate::ui::name_marks::Marks, \1
+    // aurora-local-patch: name-marks-people-room'''
+
+[[patch]]
+id = "name-marks-people-of"
+why = "the rows ask for a resident's marks"
+paths = [
+    "crates/aurora-viewer/src/ui/people/sets.rs",
+    "crates/aurora-viewer/src/ui/people/friends.rs",
+    "crates/aurora-viewer/src/ui/people/recent.rs",
+    "crates/aurora-viewer/src/ui/people/radar.rs",
+    "crates/aurora-viewer/src/ui/people/nearby.rs",
+]
+op = "regex"
+pattern = 'crate::world::staff::mark\(([^\n]*)$'
+replace = 'crate::ui::name_marks::marks(\1 // aurora-local-patch: name-marks-people-of'
+expect = 8
+
+[[patch]]
+id = "name-marks-people-draw"
+why = "the rows measure and paint the marks"
+paths = [
+    "crates/aurora-viewer/src/ui/people/rows.rs",
+    "crates/aurora-viewer/src/ui/people/sets.rs",
+    "crates/aurora-viewer/src/ui/people/radar.rs",
+    "crates/aurora-viewer/src/ui/people/nearby.rs",
+]
+op = "regex"
+pattern = '^(?![ \t]*&&)([^\n]*?)crate::ui::staff::(width|paint_at)\(([^\n]*)$'
+replace = '\1crate::ui::name_marks::\2(\3 // aurora-local-patch: name-marks-people-draw'
+expect = 7
+
+[[patch]]
+id = "name-marks-people-row-paint"
+why = "a row paints the marks after its name (in a let chain: the marker on a line of its own, as rustfmt puts it)"
+paths = ["crates/aurora-viewer/src/ui/people/rows.rs"]
+op = "literal"
+find = '''&& let Some(r) = crate::ui::staff::paint_at(ui, ui.painter(), p, mark, Pos2::new(x, y), 13.0)
+    {'''
+replace = '''&& let Some(r) = crate::ui::name_marks::paint_at(ui, ui.painter(), p, mark, Pos2::new(x, y), 13.0)
+    // aurora-local-patch: name-marks-people-row-paint
+    {'''
+
+[[patch]]
+id = "name-marks-people-row-none"
+why = "a row without a resident has no marks (was no staff mark)"
+paths = ["crates/aurora-viewer/src/ui/people/rows.rs"]
+op = "literal"
+find = 'person_names(ui, p, rect, left, right, first, color, second, dot.map(SetMark::Dot), tag, None)'
+replace = '''// aurora-local-patch: name-marks-people-row-none
+    person_names(
+        ui,
+        p,
+        rect,
+        left,
+        right,
+        first,
+        color,
+        second,
+        dot.map(SetMark::Dot),
+        tag,
+        Default::default(),
+    )'''
+
+# --- Conversations
+
+[[patch]]
+id = "name-marks-chat-who"
+why = "a message's author carries the marks"
+paths = ["crates/aurora-viewer/src/ui/chat/thread.rs"]
+op = "regex"
+pattern = '^([ \t]*)mark: Option<crate::world::staff::Mark>,$'
+replace = '\1mark: crate::ui::name_marks::Marks, // aurora-local-patch: name-marks-chat-who'
+
+[[patch]]
+id = "name-marks-chat-who-of"
+why = "an object has no marks, a resident's are asked for"
+paths = ["crates/aurora-viewer/src/ui/chat/thread.rs"]
+op = "literal"
+find = 'let mark = (!object).then(|| crate::world::staff::mark(env.world, &avatar)).flatten();'
+replace = 'let mark = crate::ui::name_marks::marks(env.world, &avatar).filter(|_| !object); // aurora-local-patch: name-marks-chat-who-of'
+
+[[patch]]
+id = "name-marks-chat-head-of"
+why = "the head of a resident's conversation asks for their marks"
+paths = ["crates/aurora-viewer/src/ui/chat/head.rs"]
+op = "literal"
+find = 'let mark = who.avatar.and_then(|id| crate::world::staff::mark(world, &id));'
+replace = 'let mark = who.avatar.map(|id| crate::ui::name_marks::marks(world, &id)).unwrap_or_default(); // aurora-local-patch: name-marks-chat-head-of'
+
+[[patch]]
+id = "name-marks-chat-of"
+why = "the header, the console and the bubbles ask for an author's marks"
+paths = [
+    "crates/aurora-viewer/src/ui/chat/header.rs",
+    "crates/aurora-viewer/src/ui/chat/console.rs",
+    "crates/aurora-viewer/src/ui/chat/bubbles.rs",
+]
+op = "regex"
+pattern = 'crate::world::staff::mark\(([^\n]*)$'
+replace = 'crate::ui::name_marks::marks(\1 // aurora-local-patch: name-marks-chat-of'
+expect = 3
+
+[[patch]]
+id = "name-marks-chat-draw"
+why = "the Conversations window draws the marks after a name"
+paths = [
+    "crates/aurora-viewer/src/ui/chat/header.rs",
+    "crates/aurora-viewer/src/ui/chat/thread.rs",
+    "crates/aurora-viewer/src/ui/chat/head.rs",
+    "crates/aurora-viewer/src/ui/chat/console.rs",
+    "crates/aurora-viewer/src/ui/chat/bubbles.rs",
+]
+op = "regex"
+pattern = 'crate::ui::staff::(width|paint_at|after_name)\(([^\n]*)$'
+replace = 'crate::ui::name_marks::\1(\2 // aurora-local-patch: name-marks-chat-draw'
+expect = 6
+
+# --- Profile
+
+[[patch]]
+id = "name-marks-profile-of"
+why = "the legacy profile's names ask for the marks"
+paths = ["crates/aurora-viewer/src/ui/profile.rs"]
+op = "regex"
+pattern = 'crate::world::staff::mark\(([^\n]*)$'
+replace = 'crate::ui::name_marks::marks(\1 // aurora-local-patch: name-marks-profile-of'
+
+[[patch]]
+id = "name-marks-profile-draw"
+why = "the legacy profile draws the marks after a name"
+paths = ["crates/aurora-viewer/src/ui/profile.rs"]
+op = "regex"
+pattern = 'crate::ui::staff::after_name\(([^\n]*)$'
+replace = 'crate::ui::name_marks::after_name(\1 // aurora-local-patch: name-marks-profile-draw'
+
+[[patch]]
+id = "name-marks-profile-aurora-room"
+why = "the Aurora profile's name is cut before the marks, its staff mark kept for the banner's light"
+paths = ["crates/aurora-viewer/src/ui/profile/aurora.rs"]
+op = "literal"
+find = 'let staff = mark.map_or(0.0, |mark| crate::ui::staff::Tag::new(ui, p, mark, tag).size().x + 8.0);'
+replace = '''let marks = crate::ui::name_marks::with_staff(world, &id, mark); // aurora-local-patch: name-marks-profile-aurora-room
+        let staff = crate::ui::name_marks::after_name_width(ui, p, marks, tag);
+        let staff = if staff > 0.0 { staff + 8.0 } else { 0.0 };'''
+
+[[patch]]
+id = "name-marks-profile-aurora-draw"
+why = "the Aurora profile draws the marks after the name"
+paths = ["crates/aurora-viewer/src/ui/profile/aurora.rs"]
+op = "literal"
+find = 'crate::ui::staff::after_name(ui, p, mark, tag);'
+replace = 'crate::ui::name_marks::after_name(ui, p, marks, tag); // aurora-local-patch: name-marks-profile-aurora-draw'
+
+# --- Name plates
+
+[[patch]]
+id = "name-marks-plate-badge"
+why = "a scripted agent's badge on the plate"
+paths = ["crates/aurora-viewer/src/ui/nameplate.rs"]
+op = "literal"
+find = '''    RenderNever,
+    Blocked,
+}'''
+replace = '''RenderNever,
+    Blocked,
+    /// A scripted agent (`world::scripted_agents`). // aurora-local-patch: name-marks-plate-badge
+    Bot,
+}'''
+
+[[patch]]
+id = "name-marks-plate-capacity"
+why = "a plate with every badge holds one more (the robot), whatever another patch added"
+paths = ["crates/aurora-viewer/src/ui/nameplate.rs"]
+op = "regex"
+pattern = '^([ \t]*)(list: \[Option<Badge>|pub badges: \[Rect|let mut rects = \[Rect::NOTHING); (\d+(?: \+ 1)*)\]([,;])$'
+replace = '\1\2; \3 + 1]\4 // aurora-local-patch: name-marks-plate-capacity'
+expect = 3
+
+[[patch]]
+id = "name-marks-plate-field"
+why = "what a plate says: the scripted agent"
+paths = ["crates/aurora-viewer/src/ui/nameplate.rs"]
+op = "regex"
+pattern = '^([ \t]*)pub mark: Option<crate::world::staff::Mark>,$'
+replace = '''\g<0>
+\1/// A scripted agent (`world::scripted_agents`): the robot badge. // aurora-local-patch: name-marks-plate-field
+\1pub bot: bool,'''
+
+[[patch]]
+id = "name-marks-plate-badges"
+why = "the robot badge after the blocked one"
+paths = ["crates/aurora-viewer/src/ui/nameplate.rs"]
+op = "regex"
+pattern = '^([ \t]*)\(c\.blocked, Badge::Blocked\),$'
+replace = '''\g<0>
+\1(c.bot, Badge::Bot), // aurora-local-patch: name-marks-plate-badges'''
+
+[[patch]]
+id = "name-marks-plate-samples"
+why = "the sample plates (preferences, playground, tests) are no bots"
+paths = [
+    "crates/aurora-viewer/src/ui/nameplate.rs",
+    "crates/aurora-viewer/src/ui/nameplate/tests.rs",
+    "crates/aurora-viewer/src/ui/nameplate/playground.rs",
+]
+op = "regex"
+pattern = '^([ \t]*)mark: None,$'
+replace = '''\g<0>
+\1bot: false, // aurora-local-patch: name-marks-plate-samples'''
+expect = 3
+
+[[patch]]
+id = "name-marks-plate-icon"
+why = "the robot badge's icon, in the muted colour as everywhere"
+paths = ["crates/aurora-viewer/src/ui/nameplate/paint.rs"]
+op = "regex"
+pattern = '^([ \t]*)Badge::Blocked => \("ban", p\.danger\),$'
+replace = '''\g<0>
+\1Badge::Bot => (crate::ui::name_marks::BOT_ICON, p.muted), // aurora-local-patch: name-marks-plate-icon'''
+
+[[patch]]
+id = "name-marks-plate-content"
+why = "a plate's resident is a scripted agent, unless RLVa hides who they are"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "regex"
+pattern = '^([ \t]*)mark: crate::world::staff::mark_named\(&id, &legacy\)\.filter\(\|_\| named\),$'
+replace = '''\g<0>
+\1bot: crate::ui::name_marks::marks_named(world, &id, &legacy).filter(|_| named).bot, // aurora-local-patch: name-marks-plate-content'''
+
+# --- Texts, documentation
+
+[[patch]]
+id = "name-marks-text-en"
+why = "the robot's tooltip (English)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-chat-tag-object = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: name-marks-text-en
+name-marks-bot = Scripted agent (bot)'''
+
+[[patch]]
+id = "name-marks-text-fr"
+why = "goes with name-marks-text-en (French)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-chat-tag-object = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: name-marks-text-fr
+name-marks-bot = Agent scripté (bot)'''
+
+[[patch]]
+id = "name-marks-text-ja"
+why = "goes with name-marks-text-en (Japanese)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-chat-tag-object = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: name-marks-text-ja
+name-marks-bot = スクリプトエージェント（ボット）'''
+
+[[patch]]
+id = "name-marks-architecture"
+why = "the new module in the architecture table"
+paths = ["ARCHITECTURE.md"]
+op = "regex"
+pattern = '^\| `world/staff\.rs`, `ui/staff\.rs`[^\n]*$'
+replace = '''\g<0>
+| `ui/name_marks.rs` | What follows a resident's name (local patch set): `Marks` (the staff mark, a scripted agent), `marks`/`named` for a window, `after_name`, `paint_at` and `width` drawing the staff's tag (`ui/staff.rs`) then the robot icon with its tooltip; People, the Conversations window and the profile call it, the name plates show a robot badge; never written into a name string <!-- // aurora-local-patch: name-marks-architecture --> |'''
+
+[[guard]]
+id = "name-marks-new-staff-sites"
+why = "a new place that draws the staff's tag after a name should draw every mark: call ui/name_marks.rs instead"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+pattern = 'crate::ui::staff::(after_name|paint_at|width)\('
+level = "warn"

@@ -1,0 +1,1381 @@
+# During an environment change the sun and the moon travel forward in time
+# along their daily circle, always forward and as far as it takes (a midday
+# to a morning sky goes through the sunset, the night and the sunrise), and
+# the scene's light follows the travelling bodies. Day cycles and still
+# skies are as before. No setting, no interface, nothing sent.
+#
+# STATUS: every step enabled. Measured on this set's own build (the code
+# folded here) in demo mode at 1280x720, captures 36 to 104 ms apart, on
+# five regions (the sky, the far terrain, the matte panels, a slab, the
+# floor), each step scaled to 16.7 ms; the largest inside a 29 s change:
+# midday to morning 0.08 stop (its far terrain from progress 0.16 on),
+# night to day 0.11, day to night 0.05, dusk to night 0.05 (before this
+# pass, with one light read along the handover's direction and the default
+# probe replaced in one go: 0.21 on the sky, 0.42 on the far terrain). At
+# 5 s for those four, and at 2.5 s for night to day, every region ramps
+# (each step at most 2.5 times its neighbours). The first and the last
+# frame of a change between a night and a day sky step in one frame (up to
+# 1.3 stops on the panels and the slab, 0.7 on the far terrain): the same
+# steps with AURORA_FORWARD_SKY=0, so not this patch's (a change between a
+# modern and a classic sky); the 0.15 stop rule holds inside the change
+# only. The first and last frames' skies, still skies and
+# day cycles: the unit tests, to the bit. At the darkest point of midday to
+# morning (no moon) the sky is 3.3 stops under the darker end: the
+# brightness plan's hook is below.
+#
+# The Legacy Viewer blends a change's sun and moon rotations with a
+# spherical lerp (LLSettingsSky::blend, indra/llinventory/llsettingssky.cpp):
+# each body takes the shorter way, so a change from midday to a morning sky
+# turns the sun back east, and a change to a sky "earlier in the day" runs
+# time backwards. A deliberate difference, during a change only.
+#
+# How (files/moving-sun-moon/sky_travel.rs, module doc): whatever
+# environment is used, the daily circle is computed from the bodies' own
+# places, not from a day cycle: it turns about the region's north-south axis,
+# a body's hour angle atan2(-x, z) rising forward (east, high, west, below:
+# the Legacy Viewer's sunrise, midday, sunset and midnight skies run that
+# way, a test checks it). Along the change's eased progress (patch
+# 999-eased-environment-change, the same cosine pacing and total time) each
+# body's hour angle runs forward from the source's to the target's, its
+# declination and its disc's roll linearly. The owner's rule, "always a full
+# day": every body always goes forward, a whole day round when the target is
+# a degree behind; only a body whose rotation is the same on both sides
+# stays put. The moon is computed on its own by the same rule on its own
+# circle (a moon the same on both sides stays put while the sun goes round).
+# The way round is chosen at the change's first frame and kept while a
+# moving target (a day cycle beneath) moves the end. Exactly the source's
+# rotations at the change's progress 0, the target's from 1.
+#
+# Patch 998's disc cross-fade: the discs travel, their textures still
+# dissolve (both layers are drawn at the one travelling direction, common.wgsl
+# mix_disc), and the clouds and the water fade as before.
+#
+# The light (patch 999-light-handover's module, its travelling mode,
+# light_handover::travelling and bodies_light): the sun's while the
+# travelling sun is up, the moon's while the sun is down and the moon up,
+# none while both are down, each horizon crossing handed over along the
+# heights where the light is weakest. The sun's share ramps to 0 as it
+# reaches the horizon; below, the light's direction turns from the sun to
+# the moon (or the dark's straight down) by way of a point under the horizon
+# between them while no light has a share, and the moon's share then comes
+# in along the moon: a light with a share always lights from its own body,
+# so the shadows turn with the sun. Each ramp spans 9 % of the bodies' turn
+# in height (at least 3 degrees, narrowed so that each end keeps its own
+# light), shaped (exp(1.5 r) - 1) / (exp(1.5) - 1) (share_ramp). The ends
+# are each sky's own light, their difference from the bodies' light fading
+# out with the progress.
+#
+# The sky's terms. The Legacy Viewer has one light, so its shaders read one
+# direction; while the bodies travel the direction turns where no light is,
+# and every term that read it there stepped with no light to show for it
+# (the dome and the far ground, measured on the GPU). The rule: no sky,
+# haze or far-terrain term depends on the direction of a light whose share
+# is zero. Each reader of the direction on that path takes each light's own
+# term at its share (the sun's from the travelling sun, the moon's from the
+# travelling moon, the dark's from straight down, each clamped to z >= -0.1
+# as the Legacy light norm), which at a whole share is the Legacy term:
+#   - the dome's sunlight, exp(-light_atten / (rel.z + lightnorm.z)) with
+#     the sky factor 1 for the sun, 0.7 for the moon and the dark
+#     (common.wgsl atmos_eval, travel_dome_light);
+#   - the dome's glow around the travelling sun at its share (travel_norm);
+#   - the rainbow's and the halo's light dot, from the lit body;
+#   - the cloud layer's offset and its sunlight (sky_clouds,
+#     travel_layer_norm, travel_cloud_light);
+#   - the haze's objects' light and glow (ll_atmos_core: each body's
+#     attenuation and glow, the moon's at its brightness times 0.25, the
+#     dark none);
+#   - the ambient's |n.l| (ll_ambient_lighting, the dark's straight down);
+#   - on the CPU, the same mixes: the classic sun colour and fog
+#     (Handover::diffuse per body), the modern sunlit colour
+#     (Handover::objects_light), the volumetric clouds' sunlight and
+#     sun-below (clouds.rs Lighting), the water's light factor (renderer
+#     `ks`, travel_water_ks); aurora-render's travel_light.rs holds them.
+# The renderer passes the moon's share and the switch in two lanes of the
+# frame nothing read (sky_horizon.w, sky_zenith.w; the sun's share is
+# sun_color.w, patch 999-light-handover), and the bodies' directions in
+# sky_sun and sky_moon. Left on the direction and scaled by a share: the
+# n.l shading, the specular, the glints, the caustics, the rays. Left on it
+# unscaled, continuous: the shadows (and the Legacy shiny darkening that
+# reads them), the volumetric clouds' light direction (its light scaled by
+# Lighting.sun), and traced_light_up, which now flips at no share.
+#
+# The default reflection probe. Its cube is replaced in one go every 18
+# faces during a change (patch 127: two local captures, then the default),
+# which stepped the far terrain on an 18-frame lattice while the bodies
+# travel. While they do, it cross-fades into each new capture over 6 of its
+# turns, from a second slot (scene/probes.rs default_entries; the shaders'
+# probe_is_default reads the slot's flag where they special-cased probe 0).
+# Without travel its entry is the one of before.
+#
+# Which changes travel (sky_travel::forward_for): a manual change of the
+# local environment (a sky, water or day item, the time of day, Personal
+# lighting's apply, "Shared environment"), and a region's or a parcel's
+# environment change (crossing into another region or parcel, an answer that
+# changes the day, the built-in or the Legacy Viewer's sun in their place).
+# As before (the shorter way, the light handed over once): an answer while
+# teleporting (the arrival's 1 s change), an experience's push and its end,
+# the photo window's lights and its closing, an editor and its closing, an
+# altitude zone's track switch within one environment, RLVa's forces
+# (instant, no change).
+#
+# Hook for a brightness plan (not done here): Travel::sun_height(p), the
+# travelling sun's height at a progress, and Travel::sun_extremes(), where it
+# is lowest and highest along the change; EnvSelector::sky_travel() gives
+# the running change's travel and progress.
+#
+# Test variables: AURORA_FORWARD_SKY=0 (every change as before, the bodies
+# the shorter way, the handover once); AURORA_TRAVEL_TUNE=<width>,<shape>,
+# <probe> (the ramps' width and shape, the probe's cross-fade on or off, for
+# comparing captures in one build); with AURORA_DEMO_SKY_CHANGE a `sky
+# travel:` log line a frame of the change (progress, the shown sun's and
+# moon's height and hour angle, the light's shares and direction).
+#
+# Cost: without a change, the selector's fade branch and one lane test in
+# the shaders' readers; during a change about 30 trigonometric functions a
+# frame on the CPU, and in the shaders each reader's term two or three times.
+# Measured over a 29 s change, uncapped, against the 20 s before it: the
+# render time +1.1 ms during the change (+0.1 with AURORA_FORWARD_SKY=0),
+# +1.9 ms in the 20 s after it (+0.9), the frame time +0.9 and +1.2 ms
+# (+1.1 and +2.3): within the run-to-run noise of about 2 ms on this PC.
+#
+# It edits the selector lines of patches 998 and 999-light-handover (both
+# required), a line of patch 126's demo hook, patch 127's default probe, and
+# the tests of patches 999-light-handover and 123, which run with the bodies
+# travelling: their pace allows a body's whole day round and the direction's
+# turn where no light is; at 5 s their steps must ramp; patch 123's
+# never-brighter-than-its-ends test takes the frames where the sun is
+# highest and lowest as bounds too (the owner's rule: the brightest frame
+# where the sun is highest, the darkest where it is lowest). It sorts after
+# 999-light-handover and before 999-performance.
+#
+# Tests: world/sky_travel.rs (the sign of forward on the time-of-day skies;
+# the ends to the bit; forward all the way at a steady pace; a body a degree
+# behind goes a day round, the same rotation stays; the moon's own way; the
+# way kept while the target moves; the sources; through the selector, the
+# first frame the source's and the last the target's to the bit, at 2.5, 5
+# and 29 s, for midday to morning, a night under a high moon and under none
+# to the day and back, dusk to both nights; still skies to the bit; travel
+# off is the slerp; the light the sun's direction while the sun lights,
+# over the measured pairs and a grid of 45 skies; the sun's height hook; a
+# change over a change; a port of the dome's, the haze's and the ground's
+# terms along the measured changes: under 0.1 stop a frame at 29 s, ramps
+# at 5 and 2.5 s, each light alone its Legacy term); aurora-render's
+# travel_light.rs (each mix at a whole share is that light's term);
+# world/light_handover.rs (the bodies' light across each horizon, a light
+# with a share always from its body, opposite bodies without a flip, the
+# Legacy choice away from them); scene/probes.rs (the default probe's
+# cross-fade while travelling, the entry of before without).
+
+[[patch]]
+id = "moving-sun-moon-module"
+why = "the bodies' forward travel, the sources that travel, the demo's record, the tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/world/sky_travel.rs"]
+source = "files/moving-sun-moon/sky_travel.rs"
+
+[[patch]]
+id = "moving-sun-moon-mod"
+why = "the world's module"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = '''pub mod social;'''
+replace = '''pub mod sky_travel; // aurora-local-patch: moving-sun-moon-mod
+pub mod social;'''
+
+# ------------------------------------------------------------ the selector
+
+[[patch]]
+id = "moving-sun-moon-fade"
+why = "a change knows whether its bodies travel, its progress and its travel"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''    clock: super::eep_fade::TextureClock,
+}'''
+replace = '''clock: super::eep_fade::TextureClock,
+    // aurora-local-patch: moving-sun-moon-fade
+    /// The sun and the moon travel forward (world/sky_travel.rs).
+    forward: bool,
+    /// The change's progress at its last frame.
+    progress: f32,
+    /// Its travel at its last frame (its way round is kept).
+    travel: Option<super::sky_travel::Travel>,
+}'''
+
+[[patch]]
+id = "moving-sun-moon-fields"
+why = "the next shared change's teleport, and the switch for the tests"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''    next_fade: f32,'''
+replace = '''next_fade: f32,
+    // aurora-local-patch: moving-sun-moon-fields
+    /// The next shared environment's change comes from an answer received
+    /// while teleporting (TRANSITION_FAST): its bodies do not travel.
+    next_teleport: bool,
+    /// Forward travel switched off (`set_forward_travel`).
+    forward_off: bool,'''
+
+[[patch]]
+id = "moving-sun-moon-teleport"
+why = "goes with moving-sun-moon-fields: the teleport's answer, as requestParcel's TRANSITION_FAST"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''self.next_fade = if ctx.teleporting { TRANSITION_FAST } else { TRANSITION_DEFAULT };'''
+replace = '''self.next_fade = if ctx.teleporting { TRANSITION_FAST } else { TRANSITION_DEFAULT };
+        self.next_teleport = ctx.teleporting; // aurora-local-patch: moving-sun-moon-teleport'''
+
+[[patch]]
+id = "moving-sun-moon-api"
+why = "the running change's travel and progress (the hook for a brightness plan, the demo's record), and the switch"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''    /// FSEnvironmentManualTransitionTime (s, 0 = instant).
+    pub fn set_manual_transition(&mut self, seconds: f32) {'''
+replace = '''// aurora-local-patch: moving-sun-moon-api
+    /// The running change's travel and progress, when its sun and moon
+    /// travel forward (world/sky_travel.rs).
+    pub fn sky_travel(&self) -> Option<(super::sky_travel::Travel, f32)> {
+        self.fade.and_then(|f| f.travel.map(|t| (t, f.progress)))
+    }
+
+    /// The running change's progress (eased), None without a change.
+    pub fn change_progress(&self) -> Option<f32> {
+        self.fade.map(|f| f.progress)
+    }
+
+    /// Whether the next changes make the sun and the moon travel forward
+    /// (on unless `AURORA_FORWARD_SKY=0`; the tests of the change as before
+    /// switch it off).
+    pub fn set_forward_travel(&mut self, on: bool) {
+        self.forward_off = !on;
+    }
+
+    /// FSEnvironmentManualTransitionTime (s, 0 = instant).
+    pub fn set_manual_transition(&mut self, seconds: f32) {'''
+
+[[patch]]
+id = "moving-sun-moon-start"
+why = "whether a change's bodies travel, from its sources (world/sky_travel.rs forward_for)"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''            self.fade = (duration > 0.0).then_some(Fade {
+                sky: prev.sky,'''
+replace = '''// aurora-local-patch: moving-sun-moon-start
+            // (a manual change and a region's or a parcel's travel forward;
+            // a teleport's arrival, an experience, the photo window, an
+            // editor and an altitude zone as before)
+            let forward = !self.forward_off
+                && super::sky_travel::enabled()
+                && super::sky_travel::forward_for(prev.source, source, closing, self.next_teleport);
+            if forward && duration > 0.0 {
+                log::info!("environment: the sun and the moon travel forward");
+            }
+            self.fade = (duration > 0.0).then_some(Fade {
+                forward,
+                progress: 0.0,
+                travel: None,
+                sky: prev.sky,'''
+
+[[patch]]
+id = "moving-sun-moon-selector"
+why = "the blended frame's sun and moon where the forward travel has them, lit by them"
+paths = ["crates/aurora-viewer/src/world/eep_env.rs"]
+op = "literal"
+find = '''                    let blended = f.sky.fade_to_with(&sky, t, sky_shares);
+                    (
+                        super::light_handover::with_handover(blended, &f.sky, &sky, t),
+                        f.water.fade_to_with(&water, t, shares[5]),
+                    )'''
+replace = '''let blended = f.sky.fade_to_with(&sky, t, sky_shares);
+                    // aurora-local-patch: moving-sun-moon-selector
+                    // (a forward change: the bodies travel and light the
+                    // frame, world/sky_travel.rs; else the handover as before)
+                    f.progress = t;
+                    let blended = if f.forward {
+                        let (b, travel) = super::sky_travel::blend(blended, &f.sky, &sky, t, f.travel.map(|tr| tr.turns()));
+                        f.travel = Some(travel);
+                        b
+                    } else {
+                        super::light_handover::with_handover(blended, &f.sky, &sky, t)
+                    };
+                    (blended, f.water.fade_to_with(&water, t, shares[5]))'''
+
+# ------------------------------------------------------------ the light of each body
+
+[[patch]]
+id = "moving-sun-moon-env-travel"
+why = "the renderer is told that the bodies travel"
+paths = ["crates/aurora-viewer/src/world/env.rs"]
+op = "literal"
+find = '''            handover: hand.map(|h| [h.sun, h.moon]),'''
+replace = '''handover: hand.map(|h| [h.sun, h.moon]),
+            travel: hand.is_some_and(|h| h.bodies.is_some()), // aurora-local-patch: moving-sun-moon-env-travel'''
+
+[[patch]]
+id = "moving-sun-moon-env-sunlit"
+why = "the HDR lighting's sunlight along each body at its share while the bodies travel"
+paths = ["crates/aurora-viewer/src/world/env.rs"]
+op = "literal"
+find = '''            let sunlit = srgb_to_linear(object_sunlight * exp3(-light_atten / light_norm.z.max(1e-6)));'''
+replace = '''// aurora-local-patch: moving-sun-moon-env-sunlit
+            // (while the bodies travel, along each body at its share)
+            let along = hand.and_then(|h| h.objects_light(light_atten));
+            let sunlit = srgb_to_linear(along.map_or(object_sunlight * exp3(-light_atten / light_norm.z.max(1e-6)), |k| {
+                normalized_light(sky.sunlight) * k
+            }));'''
+
+[[patch]]
+id = "moving-sun-moon-probes-field"
+why = "the default probe cross-fades while the bodies travel"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''    fades: HashMap<Key, (u32, Instant)>,
+    last_scan: Option<Instant>,'''
+replace = '''fades: HashMap<Key, (u32, Instant)>,
+    // aurora-local-patch: moving-sun-moon-probes-field
+    /// The bodies travel through a change, or did and the round after it is
+    /// not done ([`Self::set_travelling`]): the default probe cross-fades
+    /// into each new capture too.
+    travelling: bool,
+    /// The default probe's cube slot: 0, but after a cross-fade the free
+    /// slot it was captured into.
+    default_slot: u32,
+    /// The default probe cross-fading from its previous cube: (that cube's
+    /// slot, the frames of the fade gone, [`DEFAULT_FADE_FRAMES`]). The
+    /// previous cube stays taken until the fade ends.
+    default_fade: Option<(u32, u32)>,
+    last_scan: Option<Instant>,'''
+
+[[patch]]
+id = "moving-sun-moon-probes-default"
+why = "goes with moving-sun-moon-probes-field"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''            fades: HashMap::new(),
+            last_scan: None,'''
+replace = '''fades: HashMap::new(),
+            travelling: false, // aurora-local-patch: moving-sun-moon-probes-default
+            default_slot: 0,
+            default_fade: None,
+            last_scan: None,'''
+
+[[patch]]
+id = "moving-sun-moon-probes-reset"
+why = "goes with moving-sun-moon-probes-field"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''        self.fades.clear();
+        self.settling = false;'''
+replace = '''self.fades.clear();
+        self.default_slot = 0; // aurora-local-patch: moving-sun-moon-probes-reset
+        self.default_fade = None;
+        self.settling = false;'''
+
+[[patch]]
+id = "moving-sun-moon-probes-set"
+why = "the default probe's cross-fade: when, into which slot, its entries in the list"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''        self.changing = changing;
+    }'''
+replace = '''self.changing = changing;
+    }
+
+    // aurora-local-patch: moving-sun-moon-probes-set
+    /// Whether the sun and the moon travel through the change (patch
+    /// 999-moving-sun-moon), each frame after [`Self::set_changing`]: while
+    /// they do, and in the round after the change, the default probe too
+    /// cross-fades from the cube it shows into each new capture, made into
+    /// a free slot, over the [`DEFAULT_FADE_FRAMES`] faces of the local
+    /// captures between two of its own. Its cube was replaced in one go:
+    /// with the bodies crossing the horizon in a few seconds, the far ground
+    /// it lights stepped by a stop and more at each capture.
+    pub fn set_travelling(&mut self, travelling: bool) {
+        self.travelling = travelling || (self.travelling && self.settling);
+    }
+
+    /// The default probe's cube slots: the one it shows, and the previous
+    /// one while it cross-fades from it.
+    fn default_slots(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.default_slot).chain(self.default_fade.map(|f| f.0))
+    }
+
+    /// The free slot the default probe's next capture goes into, to
+    /// cross-fade into it: while the bodies travel, once it has a capture
+    /// and no cross-fade runs, a slot free of every probe and fade.
+    fn default_target(&self) -> Option<u32> {
+        if !(self.travelling && self.default_complete) || self.default_fade.is_some() {
+            return None;
+        }
+        let mut used = vec![false; self.slots as usize];
+        let taken = self
+            .probes
+            .values()
+            .filter_map(|q| q.slot)
+            .chain(self.fades.values().map(|f| f.0))
+            .chain(self.default_slots());
+        for s in taken {
+            if let Some(u) = used.get_mut(s as usize) {
+                *u = true;
+            }
+        }
+        used.iter().position(|u| !u).map(|s| s as u32)
+    }
+
+    /// One face of the default probe's cross-fade gone (one a frame that
+    /// may capture one, `next_face`); its previous cube freed at the end.
+    fn advance_default_fade(&mut self) {
+        if let Some((old, n)) = self.default_fade {
+            self.default_fade = (n + 1 < DEFAULT_FADE_FRAMES).then_some((old, n + 1));
+        }
+    }
+
+    /// The default probe's entries of the list: its cube, and while it
+    /// cross-fades the new cube at t of its weight and the previous one
+    /// next at (1 - t), marked as the default's (slot.y 1: the shaders take
+    /// it as the default probe, common.wgsl probe_is_default). The shaders
+    /// sum the weighted probes and divide by the weights: the pair is the
+    /// mix of the two cubes.
+    fn default_entries(&self, eye: Vec3, sky_ambiance: f32) -> Vec<ProbeGpu> {
+        let weight = if self.default_complete { 1.0 } else { 0.0 };
+        let t = self.default_fade.map(|(_, n)| n as f32 / DEFAULT_FADE_FRAMES as f32);
+        let entry = |slot: u32, mark: u32, weight: f32| ProbeGpu {
+            center_radius: [eye.x, eye.y, eye.z + 64.0, 4096.0],
+            params: [sky_ambiance.max(0.0), 1.0, weight, 0.0],
+            slot: [slot, mark, 0, 0],
+            box_inv: Mat4::IDENTITY.to_cols_array_2d(),
+        };
+        let mut out = vec![entry(self.default_slot, 0, weight * t.unwrap_or(1.0))];
+        if let (Some((old, _)), Some(t)) = (self.default_fade, t) {
+            out.push(entry(old, 1, weight * (1.0 - t)));
+        }
+        out
+    }'''
+
+[[patch]]
+id = "moving-sun-moon-probes-frames"
+why = "how long the default probe cross-fades"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''const CHANGE_SPARE_SLOTS: usize = 2;'''
+replace = '''const CHANGE_SPARE_SLOTS: usize = 2;
+// aurora-local-patch: moving-sun-moon-probes-frames
+/// Faces the default probe cross-fades over while the bodies travel
+/// (`ProbeManager::set_travelling`): those of the local captures between
+/// two of its own, so that the fade ends as its next capture begins and two
+/// cubes are enough. In faces, not seconds: at a low frame rate a capture
+/// takes longer.
+const DEFAULT_FADE_FRAMES: u32 = 6 * CHANGE_LOCALS_PER_DEFAULT;'''
+
+[[patch]]
+id = "moving-sun-moon-probes-used"
+why = "the default probe's slots stay taken (its previous cube while it cross-fades)"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''        if !used.is_empty() {
+            used[0] = true;
+        }'''
+replace = '''// aurora-local-patch: moving-sun-moon-probes-used
+        for s in self.default_slots() {
+            if let Some(u) = used.get_mut(s as usize) {
+                *u = true;
+            }
+        }'''
+
+[[patch]]
+id = "moving-sun-moon-probes-fade-target"
+why = "a local probe's cross-fade leaves the default probe's slots"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''        for s in std::iter::once(0).chain(taken) {'''
+replace = '''// aurora-local-patch: moving-sun-moon-probes-fade-target
+        for s in self.default_slots().chain(taken) {'''
+
+[[patch]]
+id = "moving-sun-moon-probes-due"
+why = "the default probe's capture goes into a free slot while the bodies travel, and waits for its cross-fade's end"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''            self.updating = if default_due && !(self.default_complete && first_pass) {
+                Some(Updating {
+                    key: None,
+                    face: 0,
+                    target: None,
+                })'''
+replace = '''// aurora-local-patch: moving-sun-moon-probes-due
+            let fading = self.travelling && self.default_fade.is_some();
+            self.updating = if default_due && !fading && !(self.default_complete && first_pass) {
+                Some(Updating {
+                    key: None,
+                    face: 0,
+                    target: self.default_target(),
+                })'''
+
+[[patch]]
+id = "moving-sun-moon-probes-advance"
+why = "the default probe's cross-fade goes a face a frame that may capture one"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''    fn next_face(&mut self, order: &[Key], keep: usize, eye: Vec3, now: Instant) -> Option<ProbeCapture> {
+        if self.updating.is_none() {'''
+replace = '''fn next_face(&mut self, order: &[Key], keep: usize, eye: Vec3, now: Instant) -> Option<ProbeCapture> {
+        self.advance_default_fade(); // aurora-local-patch: moving-sun-moon-probes-advance
+        if self.updating.is_none() {'''
+
+[[patch]]
+id = "moving-sun-moon-probes-done"
+why = "the default probe's capture into its slot, the cross-fade from the one it showed"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''            None => {
+                if finish {
+                    self.default_complete = true;'''
+replace = '''None => {
+                // aurora-local-patch: moving-sun-moon-probes-done
+                let slot = u.target.unwrap_or(self.default_slot);
+                if finish {
+                    if slot != self.default_slot {
+                        self.default_fade = self.default_complete.then_some((self.default_slot, 0));
+                        self.default_slot = slot;
+                    }
+                    self.default_complete = true;'''
+
+[[patch]]
+id = "moving-sun-moon-probes-capture"
+why = "goes with moving-sun-moon-probes-done"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''                Some(ProbeCapture {
+                    slot: 0,
+                    origin: eye + Vec3::Z * 64.0,'''
+replace = '''Some(ProbeCapture {
+                    slot, // aurora-local-patch: moving-sun-moon-probes-capture
+                    origin: eye + Vec3::Z * 64.0,'''
+
+[[patch]]
+id = "moving-sun-moon-probes-list"
+why = "the default probe's entries, its cross-fade's pair"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''        list.push(ProbeGpu {
+            center_radius: [eye.x, eye.y, eye.z + 64.0, 4096.0],
+            params: [sky_ambiance.max(0.0), 1.0, if self.default_complete { 1.0 } else { 0.0 }, 0.0],
+            slot: [0; 4],
+            box_inv: Mat4::IDENTITY.to_cols_array_2d(),
+        });'''
+replace = '''list.extend(self.default_entries(eye, sky_ambiance)); // aurora-local-patch: moving-sun-moon-probes-list'''
+
+[[patch]]
+id = "moving-sun-moon-probes-app"
+why = "the probes are told whether the bodies travel"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''                .set_changing(self.world.eep.changing() && crate::scene::probes::change_pacing_enabled());'''
+replace = '''.set_changing(self.world.eep.changing() && crate::scene::probes::change_pacing_enabled());
+            // aurora-local-patch: moving-sun-moon-probes-app
+            self.probes.set_travelling(
+                self.world.eep.sky_travel().is_some()
+                    && crate::scene::probes::change_pacing_enabled()
+                    && crate::world::light_handover::travel_tune()[2] > 0.5,
+            );'''
+
+# ------------------------------------------------------------ the renderer
+
+[[patch]]
+id = "moving-sun-moon-render-module"
+why = "the sky's, the haze's and the ambient's terms of each light at its share while the bodies travel (the renderer's side)"
+op = "add_file"
+paths = ["crates/aurora-render/src/travel_light.rs"]
+source = "files/moving-sun-moon/travel_light.rs"
+
+[[patch]]
+id = "moving-sun-moon-render-mod"
+why = "the renderer's module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = '''pub mod thumbnail;'''
+replace = '''pub mod thumbnail;
+pub mod travel_light; // aurora-local-patch: moving-sun-moon-render-mod'''
+
+[[patch]]
+id = "moving-sun-moon-params"
+why = "the renderer knows that the bodies travel: the terms of each light at its share"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = '''    pub handover: Option<[f32; 2]>,'''
+replace = '''pub handover: Option<[f32; 2]>,
+    // aurora-local-patch: moving-sun-moon-params
+    /// While the sun and the moon travel through a change (patch
+    /// 999-moving-sun-moon): the sky's, the haze's and the ambient's terms
+    /// are each light's own at its share (travel_light.rs); false otherwise.
+    pub travel: bool,'''
+
+[[patch]]
+id = "moving-sun-moon-params-default"
+why = "goes with moving-sun-moon-params"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = '''            handover: None, // aurora-local-patch: light-handover-params-default'''
+replace = '''handover: None, // aurora-local-patch: light-handover-params-default
+            travel: false,  // aurora-local-patch: moving-sun-moon-params-default'''
+
+[[patch]]
+id = "moving-sun-moon-frame"
+why = "the shaders' lanes: the switch and the moon's share while the bodies travel (lanes read by nothing before)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''        u.sky_horizon = f.sky_horizon.extend(1.0).to_array();'''
+replace = '''u.sky_horizon = f.sky_horizon.extend(1.0).to_array();
+        // aurora-local-patch: moving-sun-moon-frame
+        // (while the bodies travel through a change: zenith.w 2 and
+        // horizon.w the moon's share, travel_light.rs; 1 otherwise, as they
+        // always were, read by nothing)
+        if let Some([_, moon, _]) = f.sky.travel_shares() {
+            u.sky_zenith[3] = 2.0;
+            u.sky_horizon[3] = moon;
+        }'''
+
+[[patch]]
+id = "moving-sun-moon-water-ks"
+why = "the water's light factor of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''        let ks = 1.0 / f.sky.light_norm.x.max(0.3);'''
+replace = '''let ks = f.sky.travel_water_ks().unwrap_or(1.0 / f.sky.light_norm.x.max(0.3)); // aurora-local-patch: moving-sun-moon-water-ks'''
+
+[[patch]]
+id = "moving-sun-moon-clouds"
+why = "the volumetric clouds' light of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/clouds.rs"]
+op = "literal"
+find = '''        let below = s.blue_horizon * blue_w * (sun_below + tmp_amb) + s.haze_horizon * haze_w * (sun_below * glow + tmp_amb);
+        let sun = (s.sunlight * Vec3::from(atten)).min(Vec3::ONE) * s.cloud_color * ch;'''
+replace = '''// aurora-local-patch: moving-sun-moon-clouds
+        // (while the bodies travel, the sky's light along each light at its
+        // share, travel_light.rs)
+        let exp3 = |v: Vec3| Vec3::from(v.to_array().map(f32::exp));
+        let sun_below = s
+            .travel_sky_light(|n| exp3(-light_atten / (sin_view + n.z).max(1e-6)))
+            .map_or(sun_below, |l| l * (1.0 - s.cloud_shadow));
+        let below = s.blue_horizon * blue_w * (sun_below + tmp_amb) + s.haze_horizon * haze_w * (sun_below * glow + tmp_amb);
+        let lit = s
+            .travel_sky_light(|n| exp3(-light_atten / (n.z * 2.0).max(1e-6)))
+            .unwrap_or(s.sunlight * Vec3::from(atten));
+        let sun = lit.min(Vec3::ONE) * s.cloud_color * ch;'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-fns"
+why = "the shaders' terms of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''fn atmos_eval(dir: vec3<f32>, for_clouds: bool) -> Atmos {'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-fns
+// While the sun and the moon travel through an environment change
+// (frame.sky_zenith.w 2, aurora-render's travel_light.rs): the sky's, the
+// haze's and the ambient's terms of the light are each light's own at its
+// share, the sun's from the travelling sun (sky_sun), the moon's from the
+// travelling moon (sky_moon), the dark's from straight down, each with its
+// own sky factor (1, 0.7, 0.7); never read from the direction of a light
+// whose share is none.
+fn travel_on() -> bool {
+    return frame.sky_zenith.w > 1.5;
+}
+
+// The sun's, the moon's and the dark's shares.
+fn travel_w() -> vec3<f32> {
+    let s = clamp(frame.sun_color.w, 0.0, 1.0);
+    let m = clamp(frame.sky_horizon.w, 0.0, 1.0 - s);
+    return vec3<f32>(s, m, max(1.0 - s - m, 0.0));
+}
+
+// A direction as a light norm (z at least -0.1).
+fn travel_norm(d: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(d.x, d.y, max(d.z, -0.1));
+}
+
+// The dome's sunlight along each light, `sunlight` its mix at the sun's
+// share (1 + 0.7 the rest), `up` the dome point's height.
+fn travel_dome_light(sunlight: vec3<f32>, atten: vec3<f32>, up: f32) -> vec3<f32> {
+    let w = travel_w();
+    let raw = sunlight / (w.x + 0.7 * (1.0 - w.x));
+    let s = exp(-atten / max(1e-6, up + travel_norm(frame.sky_sun.xyz).z));
+    let m = exp(-atten / max(1e-6, up + travel_norm(frame.sky_moon.xyz).z));
+    let d = exp(-atten / max(1e-6, up - 0.1));
+    return raw * (w.x * s + 0.7 * w.y * m + 0.7 * w.z * d);
+}
+
+// The cloud layer's sunlight along each light.
+fn travel_cloud_light(sunlight: vec3<f32>, atten: vec3<f32>) -> vec3<f32> {
+    let w = travel_w();
+    let raw = sunlight / (w.x + 0.7 * (1.0 - w.x));
+    let s = exp(-atten / max(1e-6, travel_norm(frame.sky_sun.xyz).z * 2.0));
+    let m = exp(-atten / max(1e-6, travel_norm(frame.sky_moon.xyz).z * 2.0));
+    let d = exp(-atten / max(1e-6, -0.2));
+    return raw * (w.x * s + 0.7 * w.y * m + 0.7 * w.z * d);
+}
+
+// The cloud layer's light norm for its second taps' offset: the norms' mix.
+fn travel_layer_norm(ln: vec3<f32>) -> vec3<f32> {
+    if (!travel_on()) {
+        return ln;
+    }
+    let w = travel_w();
+    return w.x * travel_norm(frame.sky_sun.xyz) + w.y * travel_norm(frame.sky_moon.xyz) + w.z * vec3<f32>(0.0, 0.0, -0.1);
+}
+
+// The light the rainbow and the halo are around: the lit body's (their
+// strength is the lit share, world/env.rs).
+fn travel_lit_norm(ln: vec3<f32>) -> vec3<f32> {
+    if (!travel_on()) {
+        return ln;
+    }
+    let w = travel_w();
+    return select(travel_norm(frame.sky_moon.xyz), travel_norm(frame.sky_sun.xyz), w.x >= w.y);
+}
+
+// calcAtmosphericVars's haze glow around a light, before its glow factor.
+fn ll_haze_glow(rel_pos_norm: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>) -> f32 {
+    var haze_glow = dot(rel_pos_norm, glow_norm);
+    haze_glow *= max(0.0, dot(glow_light, rel_pos_norm));
+    haze_glow = max(1.0 - haze_glow, 0.001) * frame.sky_glow.x;
+    return clamp(pow(haze_glow, frame.sky_glow.z), -100000.0, 100000.0) + 0.25;
+}
+
+// ambientLighting along one light.
+fn ll_ambient_along(n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let a = min(abs(dot(n, l)), 1.0) * 0.5;
+    return 1.0 - a * a;
+}
+
+fn atmos_eval(dir: vec3<f32>, for_clouds: bool) -> Atmos {'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-dome"
+why = "the dome's sunlight of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    let off_axis = 1.0 / max(1e-6, max(0.0, rel_norm.z) + lightnorm.z);
+    sunlight *= exp(-light_atten * off_axis);'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-dome
+    // (while the bodies travel, each light's own at its share)
+    if (travel_on()) {
+        sunlight = travel_dome_light(sunlight, light_atten, max(0.0, rel_norm.z));
+    } else {
+        let off_axis = 1.0 / max(1e-6, max(0.0, rel_norm.z) + lightnorm.z);
+        sunlight *= exp(-light_atten * off_axis);
+    }'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-light-dot"
+why = "the rainbow's and the halo's light is the lit body's while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    a.light_dot = dot(rel_norm, lightnorm);'''
+replace = '''a.light_dot = dot(rel_norm, travel_lit_norm(lightnorm)); // aurora-local-patch: moving-sun-moon-wgsl-light-dot'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-glow"
+why = "the dome's glow is around the travelling sun (the moon has none): its share is the glow's"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    var haze_glow = max(1.0 - dot(d, lightnorm), 0.001);'''
+replace = '''var haze_glow = max(1.0 - dot(d, select(lightnorm, travel_norm(frame.sky_sun.xyz), travel_on())), 0.001); // aurora-local-patch: moving-sun-moon-wgsl-glow'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-layer-norm"
+why = "the cloud layer's offset of its second taps: the lights' norms at their shares while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    let ln = frame.sky_light.xyz;
+
+    let a = atmos_eval(d, true);'''
+replace = '''let ln = travel_layer_norm(frame.sky_light.xyz); // aurora-local-patch: moving-sun-moon-wgsl-layer-norm
+
+    let a = atmos_eval(d, true);'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-cloud-light"
+why = "the cloud layer's sunlight of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    let off_axis = 1.0 / max(1e-6, ln.z * 2.0);
+    let sun_c = frame.sky_sunlight.rgb * exp(-a.light_atten * off_axis);'''
+replace = '''let off_axis = 1.0 / max(1e-6, ln.z * 2.0);
+    // aurora-local-patch: moving-sun-moon-wgsl-cloud-light
+    var sun_c = frame.sky_sunlight.rgb * exp(-a.light_atten * off_axis);
+    if (travel_on()) {
+        sun_c = travel_cloud_light(frame.sky_sunlight.rgb, a.light_atten);
+    }'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-haze-world"
+why = "the haze's glow of each body while the bodies travel (world axes)"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz);'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-haze-world
+    // (while the bodies travel, the sun's glow vectors, then the moon's)
+    if (travel_on()) {
+        return ll_atmos_core(
+            rel_in,
+            vec3<f32>(0.0, 0.0, 1.0),
+            travel_norm(frame.sky_sun.xyz),
+            frame.sky_sun.xyz,
+            travel_norm(frame.sky_moon.xyz),
+            frame.sky_moon.xyz,
+        );
+    }
+    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz, vec3<f32>(0.0), vec3<f32>(0.0));'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-haze-eye"
+why = "the haze's glow of each body while the bodies travel (eye axes)"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    let ln = frame.sky_light.xyz;
+    return ll_atmos_core(
+        ll_eye_axes(rel_world, right, up, forward),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(ln.y, ln.z, ln.x),
+        ll_eye_axes(frame.sun_dir.xyz, right, up, forward),
+    );'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-haze-eye
+    // (while the bodies travel, the sun's glow vectors, then the moon's)
+    if (travel_on()) {
+        let sn = travel_norm(frame.sky_sun.xyz);
+        let mn = travel_norm(frame.sky_moon.xyz);
+        return ll_atmos_core(
+            ll_eye_axes(rel_world, right, up, forward),
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(sn.y, sn.z, sn.x),
+            ll_eye_axes(frame.sky_sun.xyz, right, up, forward),
+            vec3<f32>(mn.y, mn.z, mn.x),
+            ll_eye_axes(frame.sky_moon.xyz, right, up, forward),
+        );
+    }
+    let ln = frame.sky_light.xyz;
+    return ll_atmos_core(
+        ll_eye_axes(rel_world, right, up, forward),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(ln.y, ln.z, ln.x),
+        ll_eye_axes(frame.sun_dir.xyz, right, up, forward),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
+    );'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-haze-sig"
+why = "the haze takes the moon's glow vectors too"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>) -> LLAtmos {'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-haze-sig
+// (`moon_norm`, `moon_light`: the moon's, while the bodies travel)
+fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>, moon_norm: vec3<f32>, moon_light: vec3<f32>) -> LLAtmos {'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-haze-light"
+why = "the haze's light of each body at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    sunlight *= exp(-light_atten * (1.0 / max(1e-6, lightnorm.z)));'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-haze-light
+    // (while the bodies travel, the objects' light along each body at its
+    // share: `sunlight` is the light at the bodies' shares, the dark's none)
+    if (travel_on()) {
+        let w = travel_w();
+        let lit = w.x + w.y;
+        let along = w.x * exp(-light_atten / max(1e-6, travel_norm(frame.sky_sun.xyz).z))
+                  + w.y * exp(-light_atten / max(1e-6, travel_norm(frame.sky_moon.xyz).z));
+        sunlight = select(vec3<f32>(0.0), sunlight / max(lit, 1e-6) * along, lit > 1e-6);
+    } else {
+        sunlight *= exp(-light_atten * (1.0 / max(1e-6, lightnorm.z)));
+    }'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-haze-glow"
+why = "the haze's glow of each body at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    var haze_glow = dot(rel_pos_norm, glow_norm);
+    haze_glow *= max(0.0, dot(glow_light, rel_pos_norm));
+    haze_glow = max(1.0 - haze_glow, 0.001) * frame.sky_glow.x;
+    haze_glow = clamp(pow(haze_glow, frame.sky_glow.z), -100000.0, 100000.0) + 0.25;
+    haze_glow *= frame.sky_light.w;'''
+replace = '''var haze_glow = ll_haze_glow(rel_pos_norm, glow_norm, glow_light);
+    // aurora-local-patch: moving-sun-moon-wgsl-haze-glow
+    // (while the bodies travel, each body's glow at its share, the moon's x
+    // its brightness x 0.25 as LLSettingsSky::getSunMoonGlowFactor, the
+    // dark's none)
+    if (travel_on()) {
+        let w = travel_w();
+        haze_glow = w.x * haze_glow + w.y * frame.sky_misc.z * 0.25 * ll_haze_glow(rel_pos_norm, moon_norm, moon_light);
+    } else {
+        haze_glow *= frame.sky_light.w;
+    }'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-ambient"
+why = "ambientLighting of each light at its share while the bodies travel"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''fn ll_ambient_lighting(n: vec3<f32>) -> f32 {
+    let a = min(abs(dot(n, frame.sun_dir.xyz)), 1.0) * 0.5;
+    return 1.0 - a * a;
+}'''
+replace = '''fn ll_ambient_lighting(n: vec3<f32>) -> f32 {
+    // aurora-local-patch: moving-sun-moon-wgsl-ambient
+    // (while the bodies travel, each light's own at its share, the dark's
+    // from straight down)
+    if (travel_on()) {
+        let w = travel_w();
+        return w.x * ll_ambient_along(n, frame.sky_sun.xyz) + w.y * ll_ambient_along(n, frame.sky_moon.xyz)
+            + w.z * ll_ambient_along(n, vec3<f32>(0.0, 0.0, -1.0));
+    }
+    return ll_ambient_along(n, frame.sun_dir.xyz);
+}'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-probe-default"
+why = "the default probe's previous cube, listed next while it cross-fades, is the default's"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>, water: bool, outside: vec4<f32>) -> vec4<f32> {'''
+replace = '''// aurora-local-patch: moving-sun-moon-wgsl-probe-default
+// The default probe: the first of the list, and, while it cross-fades into
+// a new capture during a travelling change, its previous cube listed next
+// (slot.y 1, the viewer's scene/probes.rs).
+fn probe_is_default(i: u32) -> bool {
+    return i == 0u || probe_set.probes[i].slot.y == 1u;
+}
+
+fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, amblit: vec3<f32>, water: bool, outside: vec4<f32>) -> vec4<f32> {'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-probe-water"
+why = "goes with moving-sun-moon-wgsl-probe-default (the water takes the default's both cubes)"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''        if (!manual && (!sample_automatic || (water && i != 0u))) {'''
+replace = '''if (!manual && (!sample_automatic || (water && !probe_is_default(i)))) { // aurora-local-patch: moving-sun-moon-wgsl-probe-water'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-probe-outside"
+why = "goes with moving-sun-moon-wgsl-probe-default (both cubes take the place's openness)"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''            if (i == 0u) {
+                refcol = mix(outside.rgb, refcol, outside.a);'''
+replace = '''if (probe_is_default(i)) { // aurora-local-patch: moving-sun-moon-wgsl-probe-outside
+                refcol = mix(outside.rgb, refcol, outside.a);'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-probe-tap"
+why = "goes with moving-sun-moon-wgsl-probe-default"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''    if (i == 0u) {
+        return mix(outside.rgb, rad, outside.a);'''
+replace = '''if (probe_is_default(i)) { // aurora-local-patch: moving-sun-moon-wgsl-probe-tap
+        return mix(outside.rgb, rad, outside.a);'''
+
+[[patch]]
+id = "moving-sun-moon-wgsl-probe-pair"
+why = "goes with moving-sun-moon-wgsl-probe-default"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''            if (!manual && (!sample_automatic || (!automatic && i != 0u))) {'''
+replace = '''if (!manual && (!sample_automatic || (!automatic && !probe_is_default(i)))) { // aurora-local-patch: moving-sun-moon-wgsl-probe-pair'''
+
+# ------------------------------------------------------------ the tests of the patches beneath
+
+[[patch]]
+id = "moving-sun-moon-probes-tests"
+why = "the default probe's cross-fade while the bodies travel, and none without"
+paths = ["crates/aurora-viewer/src/scene/probes.rs"]
+op = "literal"
+find = '''    #[test]
+    fn during_a_change_the_default_probe_follows_it_and_the_others_keep_turns() {'''
+replace = '''// aurora-local-patch: moving-sun-moon-probes-tests
+    /// While the bodies travel the default probe cross-fades into each new
+    /// capture, made into a free slot: its two entries' weights sum to its
+    /// weight, the new cube's rises from 0 by at most a face's share a
+    /// frame, a fade starts from the cube shown whole and ends on the new
+    /// one, and its cubes share no slot with a local probe, a local
+    /// cross-fade or each other. Without travel its entry is the one of
+    /// before every frame: slot 0, its whole weight.
+    #[test]
+    fn while_the_bodies_travel_the_default_probe_cross_fades() {
+        let start = Instant::now();
+        for (travelling, fps) in [(true, 30.0f32), (true, 60.0), (true, 144.0), (false, 60.0)] {
+            let (mut m, order) = captured_field(start);
+            m.slots = 8;
+            let dt = 1.0 / fps;
+            let mut prev = m.default_entries(Vec3::ZERO, 1.0);
+            let mut fades = 0;
+            let step = 1.0 / DEFAULT_FADE_FRAMES as f32 + 1e-6;
+            for i in 1..=(8.0 * fps) as u32 {
+                let now = start + Duration::from_secs_f32(i as f32 * dt);
+                m.set_changing(true);
+                m.set_travelling(travelling);
+                let _ = m.next_capture(&order, Vec3::ZERO, now, dt);
+                m.fades.retain(|_, (_, at)| now.duration_since(*at) < CHANGE_BLEND);
+                let entries = m.default_entries(Vec3::ZERO, 1.0);
+                if !travelling {
+                    assert_eq!(entries.len(), 1);
+                    assert_eq!((entries[0].slot, entries[0].params[2]), ([0; 4], 1.0));
+                    continue;
+                }
+                let sum: f32 = entries.iter().map(|e| e.params[2]).sum();
+                assert!((sum - 1.0).abs() < 1e-6, "{fps} fps: {sum}");
+                if entries.len() == 2 && prev.len() == 1 {
+                    fades += 1;
+                    assert_eq!(entries[1].slot[0], prev[0].slot[0], "{fps} fps: from the cube shown");
+                    assert!(entries[0].params[2] <= step, "{fps} fps");
+                } else if entries.len() == 2 {
+                    assert_eq!(entries[1].slot[0], prev[1].slot[0]);
+                    assert!((entries[0].params[2] - prev[0].params[2]).abs() <= step, "{fps} fps");
+                } else if prev.len() == 2 {
+                    assert_eq!(entries[0].slot[0], prev[0].slot[0], "{fps} fps: on the new cube");
+                    assert!(1.0 - prev[0].params[2] <= step, "{fps} fps");
+                }
+                assert!(entries[0].slot[1] == 0 && entries.iter().skip(1).all(|e| e.slot[1] == 1));
+                let mut taken: Vec<u32> = m
+                    .probes
+                    .values()
+                    .filter_map(|p| p.slot)
+                    .chain(m.fades.values().map(|f| f.0))
+                    .collect();
+                for e in &entries {
+                    assert!(!taken.contains(&e.slot[0]), "{fps} fps: slot {} taken ({taken:?})", e.slot[0]);
+                    taken.push(e.slot[0]);
+                }
+                prev = entries;
+            }
+            if travelling {
+                assert!(fades as f32 >= 8.0 * fps.min(60.0) / 18.0 / 2.0, "{fps} fps: {fades} fades");
+            }
+        }
+    }
+
+    /// The default probe's weights stay continuous when the bodies start
+    /// and stop travelling with a cross-fade in flight (a change's start
+    /// and end): the pair always sums to its weight, each weight moves by
+    /// at most a face's share a frame, a fade ends on its new cube, and
+    /// once the travel and its settling round are over one entry is left.
+    #[test]
+    fn the_default_probe_stays_continuous_when_the_travel_starts_and_stops() {
+        let start = Instant::now();
+        for (on, off) in [(1.0f32, 4.0f32), (0.0, 2.3), (0.5, 1.7)] {
+            let (mut m, order) = captured_field(start);
+            m.slots = 8;
+            let (fps, step) = (60.0f32, 1.0 / DEFAULT_FADE_FRAMES as f32 + 1e-6);
+            let weight = |e: &[ProbeGpu], slot: u32| e.iter().filter(|x| x.slot[0] == slot).map(|x| x.params[2]).sum::<f32>();
+            let mut prev = m.default_entries(Vec3::ZERO, 1.0);
+            for i in 1..=(12.0 * fps) as u32 {
+                let at = i as f32 / fps;
+                let now = start + Duration::from_secs_f32(at);
+                m.set_changing(at < off + 0.5);
+                m.set_travelling(at >= on && at < off);
+                let _ = m.next_capture(&order, Vec3::ZERO, now, 1.0 / fps);
+                m.fades.retain(|_, (_, t)| now.duration_since(*t) < CHANGE_BLEND);
+                let entries = m.default_entries(Vec3::ZERO, 1.0);
+                let sum: f32 = entries.iter().map(|e| e.params[2]).sum();
+                assert!((sum - 1.0).abs() < 1e-6, "{on}..{off} s at {at}: {sum}");
+                for e in entries.iter().chain(&prev) {
+                    let (now_w, prev_w) = (weight(&entries, e.slot[0]), weight(&prev, e.slot[0]));
+                    // a cube replaced in place (no travel) keeps its slot at
+                    // its whole weight; only a fade's pair moves
+                    assert!(
+                        (now_w - prev_w).abs() <= step,
+                        "{on}..{off} s at {at}: slot {} {prev_w} -> {now_w}",
+                        e.slot[0]
+                    );
+                }
+                prev = entries;
+            }
+            assert_eq!(prev.len(), 1, "{on}..{off} s: a fade left");
+            assert!((prev[0].params[2] - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn during_a_change_the_default_probe_follows_it_and_the_others_keep_turns() {'''
+
+[[patch]]
+id = "moving-sun-moon-kind-ambient"
+why = "patch 123's lit surface reads the ambient as the shaders do (each light's at its share while the bodies travel)"
+paths = ["crates/aurora-viewer/src/world/env_change_tests.rs"]
+op = "literal"
+find = '''        (up, 1.0 - (0.5 * env.sun_dir.z.abs().min(1.0)).powi(2)),'''
+replace = '''(up, env.sky.ambient_lighting(Vec3::Z, env.sun_dir)), // aurora-local-patch: moving-sun-moon-kind-ambient'''
+
+[[patch]]
+id = "moving-sun-moon-kind-sunlit"
+why = "patch 123's lit surface reads the objects' light as the shaders do (along each body at its share while the bodies travel)"
+paths = ["crates/aurora-viewer/src/world/env_change_tests.rs"]
+op = "literal"
+find = '''    let k = 1.0 / s.light_norm.z.max(1e-6);
+    let sunlit = s.object_sunlight * Vec3::new((-atten.x * k).exp(), (-atten.y * k).exp(), (-atten.z * k).exp()) * gs;'''
+replace = '''let k = 1.0 / s.light_norm.z.max(1e-6);
+    // aurora-local-patch: moving-sun-moon-kind-sunlit
+    let sunlit = s
+        .travel_objects_light(atten)
+        .unwrap_or(s.object_sunlight * Vec3::new((-atten.x * k).exp(), (-atten.y * k).exp(), (-atten.z * k).exp()))
+        * gs;'''
+
+[[patch]]
+id = "moving-sun-moon-kind-envelope-fn"
+why = "the envelope of a path that passes higher or lower than its ends: the owner's rule"
+paths = ["crates/aurora-viewer/src/world/env_change_tests.rs"]
+op = "literal"
+find = '''fn envelope(values: &[f32]) -> (f32, f32) {'''
+replace = '''// aurora-local-patch: moving-sun-moon-kind-envelope-fn
+/// [`envelope`] for a change whose sun travels forward (patch
+/// 999-moving-sun-moon) and may pass higher or lower than at either end:
+/// the bounds are the ends' and the frames' where the sun is highest and
+/// lowest (`heights`, its height a frame). The owner's rule: the brightest
+/// frame where the sun is highest, the darkest where it is lowest.
+fn envelope_along(values: &[f32], heights: &[f32]) -> (f32, f32) {
+    let at = |better: fn(f32, f32) -> bool| {
+        let mut k = 0;
+        for (i, &h) in heights.iter().enumerate() {
+            if better(h, heights[k]) {
+                k = i;
+            }
+        }
+        values[k]
+    };
+    let (a, b) = (values[0], *values.last().expect("values"));
+    let hi = a.max(b).max(at(|x, y| x > y));
+    let lo = a.min(b).min(at(|x, y| x < y));
+    let d = (hi - lo).max(1e-6);
+    let over = values.iter().map(|v| (v - hi) / d).fold(0.0, f32::max);
+    let under = values.iter().map(|v| (lo - v) / d).fold(0.0, f32::max);
+    (over, under)
+}
+
+fn envelope(values: &[f32]) -> (f32, f32) {'''
+
+[[patch]]
+id = "moving-sun-moon-kind-envelope"
+why = "patch 123's no-flash test with the bodies travelling: the brightest where the sun is highest, the darkest where it is lowest"
+paths = ["crates/aurora-viewer/src/world/env_change_tests.rs"]
+op = "literal"
+find = '''            for (what, v) in [("surface", &surface), ("sky", &sky)] {
+                let (over, under) = envelope(v);'''
+replace = '''// aurora-local-patch: moving-sun-moon-kind-envelope
+            // (the sun travels forward and may pass higher or lower than
+            // either end: the bounds take the frames where it is highest
+            // and lowest too, `envelope_along`)
+            let heights: Vec<f32> = change((a, WaterFrame::default()), (b, WaterFrame::default()), duration)
+                .iter()
+                .map(|(_, s, _)| s.sun_direction().z)
+                .collect();
+            for (what, v) in [("surface", &surface), ("sky", &sky)] {
+                let (over, under) = envelope_along(v, &heights);'''
+
+[[patch]]
+id = "moving-sun-moon-handover-pace"
+why = "patch 999-light-handover's handover test with the bodies travelling: a body turns up to a whole day round, the direction only where no light is, the lights with their shares"
+paths = ["crates/aurora-viewer/src/world/light_handover.rs"]
+op = "literal"
+fn = "a_change_hands_the_light_over_from_its_source_to_its_target"
+find = '''                let mut prev = switched(&env(first));
+                let mut handed = 0;
+                for f in &frames[1..] {
+                    let e = env(f);
+                    let now = switched(&e);
+                    if let Some(h) = f.light_handover() {
+                        handed += 1;
+                        assert!((0.0..=1.0).contains(&h.sun) && (0.0..=1.0).contains(&h.moon));
+                        assert!(h.sun + h.moon <= 1.0 + 1e-6);
+                        assert_eq!(e.sky.handover, Some([h.sun, h.moon]));
+                    }
+                    // the direction turns by at most the angle between the
+                    // two lights at the pace (under pi)
+                    let turned = prev.0.dot(now.0).clamp(-1.0, 1.0).acos();
+                    assert!(turned <= std::f32::consts::PI * pace + 1e-3, "{seconds} s: turned {turned}");
+                    // the sky's light, the glow factor, the objects' light:
+                    // by their difference between the lights at the pace
+                    let span = (b.sunlight - a.sunlight).abs().max_element() + 0.3 * a.sunlight.max(b.sunlight).max_element();
+                    assert!((now.1 - prev.1).abs().max_element() <= span * pace + 1e-4, "{seconds} s sky light");
+                    assert!((now.3 - prev.3).abs() <= pace + 1e-5, "{seconds} s glow");
+                    assert!((now.2 - prev.2).abs().max_element() <= 2.0 * pace + 1e-3, "{seconds} s objects");
+                    prev = now;
+                }'''
+replace = '''let mut prev = switched(&env(first));
+                let mut handed = 0;
+                // aurora-local-patch: moving-sun-moon-handover-pace
+                // (the bodies travel forward, patch 999-moving-sun-moon: a
+                // body turns by up to a whole day round at the pace, the
+                // direction turns only where no light is, and the lights
+                // move with their shares and the bodies, never without them)
+                let tau = std::f32::consts::TAU;
+                let (mut prev_light, mut travelled) = (light_of(first), 0);
+                for f in &frames[1..] {
+                    let e = env(f);
+                    let now = switched(&e);
+                    if let Some(h) = f.light_handover() {
+                        handed += 1;
+                        assert!((0.0..=1.0).contains(&h.sun) && (0.0..=1.0).contains(&h.moon));
+                        assert!(h.sun + h.moon <= 1.0 + 1e-6);
+                        assert_eq!(e.sky.handover, Some([h.sun, h.moon]));
+                    }
+                    let light = light_of(f);
+                    // (every pair here travels; a frame lit by one body whole
+                    // carries no handover)
+                    let travel = super::super::sky_travel::enabled();
+                    let turned = prev.0.dot(now.0).clamp(-1.0, 1.0).acos();
+                    let span = (b.sunlight - a.sunlight).abs().max_element() + 0.3 * a.sunlight.max(b.sunlight).max_element();
+                    if travel {
+                        travelled += f.light_handover().is_some_and(|h| h.bodies.is_some()) as u32;
+                        let moved = (light.0 - prev_light.0).abs() + (light.1 - prev_light.1).abs();
+                        let k = moved + tau * pace;
+                        if light.0 + light.1 > 0.0 && prev_light.0 + prev_light.1 > 0.0 {
+                            assert!(turned <= tau * pace + 1e-3, "{seconds} s: turned {turned}, lit");
+                        }
+                        assert!((now.1 - prev.1).abs().max_element() <= span * k + 1e-4, "{seconds} s sky light");
+                        assert!((now.3 - prev.3).abs() <= k + 1e-5, "{seconds} s glow");
+                        assert!((now.2 - prev.2).abs().max_element() <= 2.0 * k + 1e-3, "{seconds} s objects");
+                    } else {
+                        // the direction turns by at most the angle between
+                        // the two lights at the pace (under pi)
+                        assert!(turned <= std::f32::consts::PI * pace + 1e-3, "{seconds} s: turned {turned}");
+                        // the sky's light, the glow factor, the objects'
+                        // light: by their difference between the lights at
+                        // the pace
+                        assert!((now.1 - prev.1).abs().max_element() <= span * pace + 1e-4, "{seconds} s sky light");
+                        assert!((now.3 - prev.3).abs() <= pace + 1e-5, "{seconds} s glow");
+                        assert!((now.2 - prev.2).abs().max_element() <= 2.0 * pace + 1e-3, "{seconds} s objects");
+                    }
+                    prev = now;
+                    prev_light = light;
+                }
+                assert!(
+                    !super::super::sky_travel::enabled() || travelled > 10,
+                    "{seconds} s: {travelled} frames travelled"
+                );'''
+
+[[patch]]
+id = "moving-sun-moon-handover-steps"
+why = "patch 999-light-handover's no-step test with the bodies travelling: at 5 s the steps ramp, at 29 s none reaches 0.15 stop"
+paths = ["crates/aurora-viewer/src/world/light_handover.rs"]
+op = "literal"
+fn = "no_light_steps_through_the_change"
+find = '''                let w = worst(&frames);
+                let bound = if seconds < 10.0 { 0.15 } else { 0.05 };
+                assert!(w.iter().all(|w| *w < bound), "{seconds} s: {w:?}");'''
+replace = '''let w = worst(&frames);
+                // aurora-local-patch: moving-sun-moon-handover-steps
+                // (the bodies travel forward, patch 999-moving-sun-moon:
+                // the sun crosses the horizon at its own pace, at 5 s
+                // several times the shorter way's; there every step ramps,
+                // within 2.5 times the larger of its neighbours, and at
+                // 29 s none reaches 0.15 stop)
+                if super::super::sky_travel::enabled() {
+                    let vals: Vec<[f32; 5]> = frames.iter().map(|f| watch(&env(f))).collect();
+                    for i in 0..5 {
+                        let st: Vec<f32> = vals
+                            .windows(2)
+                            .map(|v| ((v[1][i] + 1e-4) / (v[0][i] + 1e-4)).log2().abs())
+                            .collect();
+                        for (j, &x) in st.iter().enumerate() {
+                            let nb = [j.wrapping_sub(1), j + 1]
+                                .iter()
+                                .filter_map(|&k| st.get(k))
+                                .fold(0.0f32, |m, &y| m.max(y));
+                            assert!(x <= 0.01 || x <= 2.5 * nb, "{seconds} s: watch {i} frame {j}: {x} by {nb}");
+                        }
+                    }
+                    assert!(seconds < 10.0 || w.iter().all(|w| *w < 0.15), "{seconds} s: {w:?}");
+                } else {
+                    let bound = if seconds < 10.0 { 0.15 } else { 0.05 };
+                    assert!(w.iter().all(|w| *w < bound), "{seconds} s: {w:?}");
+                }'''
+
+# ------------------------------------------------------------ the demo's record
+
+[[patch]]
+id = "moving-sun-moon-demo-log"
+why = "AURORA_DEMO_SKY_CHANGE: a log line a frame of the change (the bodies, the light)"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);'''
+replace = '''let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        crate::world::sky_travel::log_demo_frame(self.demo, self.frame_count, &self.world.eep, &sky_frame); // aurora-local-patch: moving-sun-moon-demo-log'''
+
+# ------------------------------------------------------------ docs
+
+[[patch]]
+id = "moving-sun-moon-doc"
+why = "the test variable in the demo table"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''| `AURORA_LIGHT_HANDOVER=0` | An environment change switches the light between the sun and the moon at the horizon, as before <!-- // aurora-local-patch: light-handover-doc --> |'''
+replace = '''| `AURORA_LIGHT_HANDOVER=0` | An environment change switches the light between the sun and the moon at the horizon, as before <!-- // aurora-local-patch: light-handover-doc --> |
+| `AURORA_FORWARD_SKY=0` | An environment change turns the sun and the moon the shorter way, as before <!-- // aurora-local-patch: moving-sun-moon-doc --> |
+| `AURORA_TRAVEL_TUNE=<width>,<shape>,<probe>` | The forward sky's light handover: its width, its ramp, the default probe's cross-fade <!-- // aurora-local-patch: moving-sun-moon-doc --> |'''
+
+[[patch]]
+id = "moving-sun-moon-details"
+why = "what the test variable compares, and the demo's record"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''  <!-- // aurora-local-patch: light-handover-details -->'''
+replace = '''  <!-- // aurora-local-patch: light-handover-details -->
+- **`AURORA_FORWARD_SKY=0`**: during a manual environment change and a
+  region's or a parcel's, the sun and the moon travel forward along their
+  daily circle, the long way when they must (`world/sky_travel.rs`): a
+  midday sky to a morning one goes through the sunset, the night and the
+  sunrise, and the light follows the travelling bodies, handed over at each
+  horizon crossing. With `0` each body takes the shorter way and the light
+  is handed over once, as before. A teleport's arrival, an experience, the
+  photo window, the editors and an altitude zone's switch never travel. With
+  `AURORA_DEMO_SKY_CHANGE` the log has a `sky travel:` line a frame of the
+  change: its progress, the shown sun's and moon's height and hour angle
+  (degrees; -90 east, 0 high, 90 west), and the light's sun and moon shares
+  and its height and hour angle. A midday to a morning sky: the day's sky
+  of `AURORA_DEMO_SKY_CHANGE`'s example to the same with `sun=25:10`.
+- **`AURORA_TRAVEL_TUNE=<width>,<shape>,<probe>`**: the travelling light's
+  handover for a launch (`world/light_handover.rs` `travel_tune`, default
+  `0.09,1.5,1`). `width`: each horizon crossing's ramp, as a share of the
+  bodies' turn (at least 3 degrees of height); `shape`: the shares' ramp,
+  `0` a smoothstep, above 0 an exponential that steep (its stops come in
+  more evenly at the foot, faster at the top); `probe`: `1` the default reflection probe
+  cross-fades into each new capture while the bodies travel, `0` its cube
+  replaced in one go as before. For comparing captures in one build.
+  <!-- // aurora-local-patch: moving-sun-moon-details -->'''
+
+[[patch]]
+id = "moving-sun-moon-skip-tests-frame"
+why = "goes with moving-sun-moon-wgsl-ambient: upstream's lighting shortcut tests run the production ambient function, which now reads the travelling bodies; their stand-in frame names the two lanes (zero: no travel)"
+paths = ["crates/aurora-render/src/light_skip_tests.rs"]
+op = "literal"
+find = """    sky_zenith: vec4<f32>,
+    soft: vec4<f32>,
+    light_mode: vec4<u32>,
+}
+var<private> frame: Frame;"""
+replace = """sky_zenith: vec4<f32>,
+    // aurora-local-patch: moving-sun-moon-skip-tests-frame
+    sky_sun: vec4<f32>,
+    sky_moon: vec4<f32>,
+    soft: vec4<f32>,
+    light_mode: vec4<u32>,
+}
+var<private> frame: Frame;"""
+
+[[patch]]
+id = "moving-sun-moon-skip-tests-fns"
+why = "and takes the functions it calls from the production shader"
+paths = ["crates/aurora-render/src/light_skip_tests.rs"]
+op = "literal"
+find = """        "ll_ambient_lighting",
+        "ll_ssao","""
+replace = """// aurora-local-patch: moving-sun-moon-skip-tests-fns
+        "travel_on",
+        "travel_w",
+        "ll_ambient_along",
+        "ll_ambient_lighting",
+        "ll_ssao","""

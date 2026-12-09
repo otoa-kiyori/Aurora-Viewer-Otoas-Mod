@@ -1,0 +1,109 @@
+# Test tools for long automated runs: full screen on a chosen screen, and a
+# picture every so many seconds.
+#
+# What: what a frame costs can grow over minutes (a list that fills, a map
+# drawn again more and more often), and it depends on the pixels drawn. The
+# automated runs so far were seconds long, in a window of a fixed size put
+# wherever the system chose. Two launch variables, read for the launch only
+# (no setting is read or written):
+#
+# - AURORA_FULLSCREEN=largest|<index>|<W>x<H>: the window opens borderless
+#   full screen on that screen. Upstream has no launch option for it: a
+#   capture's window ignores the full-screen setting on purpose.
+# - AURORA_CAPTURE_EVERY_S=<seconds>[,<count>]: with AURORA_CAPTURE, one
+#   picture more every so many seconds, named `<name>-t<nn>.<ext>`.
+#   AURORA_CAPTURE_FRAMES counts frames, and a minute's frames change as
+#   the frame rate does. With a count and AURORA_CAPTURE_EXIT the run ends
+#   after the last of them.
+#
+# How (files/soak-tools/soak_tools.rs, unit-tested): the screen is picked
+# among those the system lists and given to the window as it is made, after
+# the viewer noted what its setting says (so the setting's own handling
+# does not undo it; with AURORA_CAPTURE or AURORA_WINDOW_SIZE that handling
+# is off anyway, and no window geometry is saved); a timed picture is
+# added to the launch's captures when it is due and no other one is.
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "soak-tools-file"
+why = "the two variables, and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/soak_tools.rs"]
+source = "files/soak-tools/soak_tools.rs"
+
+[[patch]]
+id = "soak-tools-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/main.rs"]
+op = "literal"
+find = """mod snapshot;
+mod spelling;"""
+replace = """mod snapshot;
+mod soak_tools; // aurora-local-patch: soak-tools-mod
+mod spelling;"""
+
+[[patch]]
+id = "soak-tools-fullscreen"
+why = "AURORA_FULLSCREEN: the window made full screen on the screen asked for"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """        self.fullscreen_applied = plan.fullscreen.is_some();
+        let window = match self.open_window(event_loop, &plan) {"""
+replace = """self.fullscreen_applied = plan.fullscreen.is_some();
+        // aurora-local-patch: soak-tools-fullscreen
+        // (after the line above: what the setting says stays what was
+        // applied, so its own handling leaves this window alone)
+        let plan = match crate::soak_tools::fullscreen(event_loop.available_monitors()) {
+            Some(fullscreen) => gpu_recovery::WindowPlan {
+                fullscreen: Some(fullscreen),
+                ..plan
+            },
+            None => plan,
+        };
+        let window = match self.open_window(event_loop, &plan) {"""
+
+[[patch]]
+id = "soak-tools-capture"
+why = "AURORA_CAPTURE_EVERY_S: a timed picture added when it is due"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """        if let Some((files, exit)) = &mut self.capture {
+            if !self.inventory_images.auto_capture_pending"""
+replace = """// aurora-local-patch: soak-tools-capture
+        crate::soak_tools::capture_due(&mut self.capture, self.frame_count);
+        if let Some((files, exit)) = &mut self.capture {
+            if !self.inventory_images.auto_capture_pending"""
+
+[[patch]]
+id = "soak-tools-exit"
+why = "the run ends after the last timed picture, not the first capture"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """                if *exit && files.is_empty() {
+                    self.quit_at = Some(Instant::now());
+                }"""
+replace = """// aurora-local-patch: soak-tools-exit
+                if *exit && files.is_empty() && crate::soak_tools::captures_over() {
+                    self.quit_at = Some(Instant::now());
+                }"""
+
+[[patch]]
+id = "soak-tools-doc-window"
+why = "the testing guide: the full screen beside the window size"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """| `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
+"""
+replace = """| `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
+| `AURORA_FULLSCREEN=largest\\|<index>\\|<W>x<H>` | Borderless full screen on that screen for this launch (local patch set) <!-- // aurora-local-patch: soak-tools-doc-window --> |"""
+
+[[patch]]
+id = "soak-tools-doc-capture"
+why = "the testing guide: the timed pictures beside the frames"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """| `AURORA_CAPTURE_EXIT=1` | Quits after the screenshot |
+"""
+replace = """| `AURORA_CAPTURE_EXIT=1` | Quits after the screenshot |
+| `AURORA_CAPTURE_EVERY_S=<s>[,<count>]` | One screenshot more every `<s>` seconds, named `<name>-t<nn>.<ext>` (local patch set) <!-- // aurora-local-patch: soak-tools-doc-capture --> |"""

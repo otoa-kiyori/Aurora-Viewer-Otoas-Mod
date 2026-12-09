@@ -1,0 +1,246 @@
+# The water writes its own motion vectors (the long swell's).
+#
+# What: upstream's prepass writes the motion of what it draws (the prepass's
+# normal target, zw). The water is drawn after it and writes none, so TAA,
+# FSR, frame generation and the DLSS path move a water pixel by the camera
+# alone, through the depth of the bed under it (fsr/prepare_inputs.wgsl:
+# "Where the prepass wrote none (the sky, water and what did not move) the
+# camera alone moves the pixel"). With FSR frame generation at a 40 fps cap
+# (20 real + 20 generated frames a second, measured) the objects are
+# interpolated by their motion and the sea by the optical flow only: the
+# water seemed to run at a lower frame rate than the scene.
+#
+# How: one pass after the prepass ("water motion", renderer.rs) draws the
+# water's displaced mesh (water_vertex, as the water itself) over the
+# prepass's depth, without writing depth, and writes zw only (the normals
+# in xy stay the bed's). The motion is the long swell's: where the vertex
+# was a frame ago = where it is now less what `water_sea` without the
+# spectrum moved it by between the last frame's time and this one's
+# (water_fx.clock), with this frame's sea (a test shows it is the sea the
+# last frame drew), and the last frame's camera (frame.motion_prev_vp). The
+# wind sea's short waves ride on the swell's motion; their own motion is
+# left to the optical flow. Heights set by hand (141) come with it: they
+# are part of `water_sea`.
+#
+# Rules: the water's motion is written where the water is the nearest
+# surface, so what is seen through clear shallow water moves with the
+# water's surface in a generated frame, not by its own motion. Where the
+# swell's shape ends (860 m to 1 km out, 430 to 500 m at low quality) the
+# motion is the camera's alone, as before; so it is in the last
+# decimetres of water over the sand (under 15 cm; whole from 90 cm), where
+# the water's edge runs along the beach faster than the swell lifts it and
+# the generated frames drew the edge's line twice. No motion of its own for a
+# clock that jumped (a step of 0 or over 0.25 s). The readers are
+# TAA, FSR's input preparation and frame generation: they took a stored
+# motion only where a depth was drawn, and the water past the regions has
+# no bed behind it, so that test goes (three steps; nothing else writes a
+# motion without a depth, so nothing else changes). The DLSS motion path
+# is untouched: it still wants a prepass normal, so the water over a bed
+# has its motion there and the water past the regions the camera's.
+#
+# `AURORA_WATER_MOTION=0` leaves the pass out for that launch, to compare.
+# No saved setting. Applies and compiles alone.
+
+[[patch]]
+id = "water-motion-file"
+why = "the switch, the reasons and the test that this frame's sea at the last frame's time is what the last frame drew"
+op = "add_file"
+paths = ["crates/aurora-render/src/water_motion.rs"]
+source = "files/water-motion/water_motion.rs"
+
+[[patch]]
+id = "water-motion-mod"
+why = "its module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = """pub mod water_fft;"""
+replace = """pub mod water_fft;
+pub mod water_motion; // aurora-local-patch: water-motion-mod"""
+
+[[patch]]
+id = "water-motion-shader"
+why = "the pass's shaders: the swell's motion of the water's mesh"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = """@vertex
+fn vs_water_unclipped(in:VsIn)->WaterOut {"""
+replace = """// aurora-local-patch: water-motion-shader
+// The water's motion for the upscalers and frame generation (water_motion.rs):
+// this frame's clip position without the jitter and the last frame's, the
+// vertex taken back by what the long swell moved it since (water_sea with
+// no spectrum, this frame's sea at both times; faded far out as the waves'
+// shape is, water_fx_wave).
+struct WaterMotionOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) cur: vec4<f32>,
+    @location(1) prev: vec4<f32>,
+};
+@vertex
+fn vs_water_motion(in:VsIn)->WaterMotionOut {
+    let w=water_vertex(in);
+    var o:WaterMotionOut;
+    o.clip=w.clip;
+    var before=w.world_pos;
+    let dt=water_fx.clock.x-water_fx.clock.y;
+    let top=select(1000.0,500.0,water_fx.counts.w==0u);
+    let reach=1.0-smoothstep(0.86*top,top,distance(w.world_pos,frame.camera_pos.xyz));
+    if(water_fx_on(1u) && reach>0.0 && dt>0.0 && dt<0.25) {
+        // (read where the vertex rests, as water_vertex does; a huge void
+        // tile's waves fade the same way)
+        let rec=records[in.instance];
+        let tile=max(length(rec.model[0].xyz),length(rec.model[1].xyz));
+        let geometry=1.0-smoothstep(70.0,140.0,tile);
+        let q=w.rest;
+        let at=water_fx_sea_at(q);
+        let now=water_sea(q,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_ocean_none(),0.0).offset;
+        let was=water_sea(q,frame.camera_pos.w-dt,water_fx.counts.w,water_fx.sea,at,water_ocean_none(),0.0).offset;
+        // (in the last decimetres over the sand the water's edge runs up
+        // and down the beach faster than the swell lifts it: there the
+        // motion goes back to the camera's alone, or the generated frame
+        // drew the edge's line twice)
+        let deep=smoothstep(0.15,0.9,w.world_pos.z-water_fx_bed(q).x);
+        before=w.world_pos-(now-was)*reach*geometry*deep;
+    }
+    o.cur=frame.motion_vp*curve_eye(vec4<f32>(w.world_pos-frame.eye.xyz,1.0));
+    o.prev=frame.motion_prev_vp*curve_eye(vec4<f32>(before-frame.eye.xyz,1.0));
+    return o;
+}
+@fragment
+fn fs_water_motion(in:WaterMotionOut)->@location(0) vec4<f32> {
+    return vec4<f32>(0.0,0.0,screen_motion(in.cur,in.prev));
+}
+
+@vertex
+fn vs_water_unclipped(in:VsIn)->WaterOut {"""
+
+[[patch]]
+id = "water-motion-pipeline-field"
+why = "the pass's pipeline"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """    water_mask: wgpu::RenderPipeline,"""
+replace = """water_mask: wgpu::RenderPipeline,
+    // aurora-local-patch: water-motion-pipeline-field
+    /// The water's motion over the prepass's (water_motion.rs).
+    water_motion: wgpu::RenderPipeline,"""
+
+[[patch]]
+id = "water-motion-pipeline"
+why = "built like the prepass's normal pipelines: the same target, zw only, no depth written"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """            ..base("water mask", "vs_water_unclipped", "fs_water_mask")
+        });"""
+replace = """..base("water mask", "vs_water_unclipped", "fs_water_mask")
+        });
+        // aurora-local-patch: water-motion-pipeline
+        let water_motion = pipe(PipeDesc {
+            format: Some(crate::gtao::NORMAL_FORMAT),
+            samples: 1,
+            cull: None,
+            write_mask: wgpu::ColorWrites::BLUE | wgpu::ColorWrites::ALPHA,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            unclipped_depth: hardware_water_depth,
+            ..base("water motion", "vs_water_motion", "fs_water_motion")
+        });"""
+
+[[patch]]
+id = "water-motion-pipeline-resolve"
+why = "kept with the others"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """            water_mask: water_mask.resolve(&mut done),"""
+replace = """water_mask: water_mask.resolve(&mut done),
+            water_motion: water_motion.resolve(&mut done), // aurora-local-patch: water-motion-pipeline-resolve"""
+
+[[patch]]
+id = "water-motion-pass"
+why = "the pass, after the prepass's two halves: the water over the prepass's depth, its motion into the prepass's"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """        prof.mark("prepass");
+        mark(&mut encoder, MARK_DEPTH_END);"""
+replace = """prof.mark("prepass");
+        mark(&mut encoder, MARK_DEPTH_END);
+        // aurora-local-patch: water-motion-pass
+        // the water's own motion where it is the nearest surface
+        // (water_motion.rs); only while the prepass writes motion at all
+        if crate::water_motion::on() && normals.is_some() && rg.water.1 > 0 {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water motion"),
+                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth_ss,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            draw(&mut pass, &self.pipelines.water_motion, rg.water);
+        }"""
+
+[[patch]]
+id = "water-motion-doc"
+why = "the launch variable in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """| `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |"""
+replace = """| `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
+| `AURORA_WATER_MOTION=0` | The water without motion vectors of its own (the long swell's, for TAA, FSR and frame generation): moved by the camera alone, as before, to compare <!-- // aurora-local-patch: water-motion-doc --> |"""
+
+[[patch]]
+id = "water-motion-reader-taa"
+why = "TAA takes the water's motion where nothing was drawn behind it"
+paths = ["crates/aurora-render/src/shaders/taa.wgsl"]
+op = "literal"
+find = """    if (taa.motion.x > 0.5 && depth > 0.0 && any(motion != vec2<f32>(0.0))) {"""
+replace = """// aurora-local-patch: water-motion-reader-taa
+    // (the water past the regions has no bed behind it: its motion counts
+    // without a depth; nothing else writes a motion where no depth is)
+    if (taa.motion.x > 0.5 && any(motion != vec2<f32>(0.0))) {"""
+
+[[patch]]
+id = "water-motion-reader-fsr"
+why = "FSR the same"
+paths = ["crates/aurora-render/src/shaders/fsr/prepare_inputs.wgsl"]
+op = "literal"
+find = """    if (fsr.motion_on > 0.5 && depth > 0.0 && any(motion != vec2<f32>(0.0))) {"""
+replace = """// aurora-local-patch: water-motion-reader-fsr
+    // (the water past the regions has no bed behind it: its motion counts
+    // without a depth; nothing else writes a motion where no depth is)
+    if (fsr.motion_on > 0.5 && any(motion != vec2<f32>(0.0))) {"""
+
+[[patch]]
+id = "water-motion-reader-fg"
+why = "frame generation the same"
+paths = ["crates/aurora-render/src/shaders/frame_gen.wgsl"]
+op = "literal"
+find = """        if (depth > 0.0 && any(motion != vec2<f32>(0.0))) {"""
+replace = """// aurora-local-patch: water-motion-reader-fg
+    // (the water past the regions has no bed behind it: its motion counts
+    // without a depth; nothing else writes a motion where no depth is)
+        if (any(motion != vec2<f32>(0.0))) {"""
+
+[[patch]]
+id = "water-motion-view"
+why = "the motion view (AURORA_DEBUG_MOTION) shows it there too"
+paths = ["crates/aurora-render/src/shaders/motion_debug.wgsl"]
+op = "literal"
+find = """    var motion: vec2<f32>;
+    if (params.screen.z > 0.5 && depth > 0.0) {
+        motion = textureLoad(motion_tex, texel(uv, textureDimensions(motion_tex)), 0).zw;
+    } else {"""
+replace = """// aurora-local-patch: water-motion-view
+    // (the water past the regions has a motion and no depth behind it)
+    let stored = textureLoad(motion_tex, texel(uv, textureDimensions(motion_tex)), 0).zw;
+    var motion: vec2<f32>;
+    if (params.screen.z > 0.5 && (depth > 0.0 || any(stored != vec2<f32>(0.0)))) {
+        motion = stored;
+    } else {"""

@@ -1,0 +1,978 @@
+# What follows a name, at the places patch 132 left out (local patch set):
+# the robot of a scripted agent (`world::scripted_agents`, patch 131) after a
+# resident's name wherever a window shows it for that resident's id: the
+# classic name tags, the group's members (both styles), a conversation's
+# members, the Conversations column (a private conversation, a friend to
+# start one with), the voice controls' participants, the call stage's
+# tiles, the avatar picker, the pay window (both styles), a parcel's and an
+# estate's access lists (both styles), the contacts window's friends and
+# contact sets, the conversation log, People's sheet, an item's creator in
+# the inventory's details and in the properties (both styles), the hover
+# tips over avatars (every form) and the mini-map's avatar tooltip.
+#
+# The robot alone: these places draw no staff tag upstream, and this patch
+# adds none (`name_marks::bot_in`, the one rule: the flag, and none where
+# RLVa's `@shownames` hides the real name in that place's scope, as the
+# name plates do). The classic tags have no `Ui`: the robot is painted
+# there without its tooltip, faded with the tag (`bot_room`,
+# `paint_bot_after`). A row that lays out its own name keeps room for the
+# marks and paints them after it (`room`, `paint_after`, and
+# `name_marks::paint_elided` for `widgets::paint_elided`).
+#
+# Nothing where no avatar name is shown for an id: group and object names,
+# an object's owner in its hover tip (a name without an id), a name inside
+# a sentence ("Roles of …", "… calls you", "Call started by …", a tile's
+# "Ringing …"), a picture's initials, tooltips that say a name, window
+# titles, menus (the avatar menu shows no name) and our own row. Never in
+# a name string, the clipboard or the log.
+#
+# Needs patch 132-name-marks (it edits ui/name_marks.rs, which 132 adds),
+# which needs 131-scripted-agent-flag.
+
+[[patch]]
+id = "name-marks-long-tail-helpers"
+why = '''the shared rule and drawing of the marks at the places 132 left out, in 132's unit'''
+paths = ["crates/aurora-viewer/src/ui/name_marks.rs"]
+op = "literal"
+find = '''#[cfg(test)]
+mod tests {
+    use super::*;'''
+replace = '''// aurora-local-patch: name-marks-long-tail-helpers
+/// The marks of `id` at a place that draws no staff tag of its own (the
+/// windows of patch 133): the robot alone, and nothing where `scope` shows
+/// a stand-in for the name under RLVa's `@shownames`
+/// (`World::rlva_shows_name`), as the name plates do.
+pub fn bot_in(world: &World, scope: NameScope, id: &Uuid) -> Marks {
+    Marks {
+        staff: None,
+        bot: crate::world::scripted_agents::is_bot(world, id) && world.rlva_shows_name(scope, *id),
+    }
+}
+
+/// The marks of a resident a caller already knows to be shown and a bot
+/// or not (a list gathered beforehand).
+pub fn bot_only(bot: bool) -> Marks {
+    Marks { staff: None, bot }
+}
+
+/// Room a row keeps after a name it lays out itself for `marks`
+/// (`paint_after`), the gap included; 0 without a mark.
+pub fn room(ui: &egui::Ui, p: &Palette, marks: Marks, font: f32) -> f32 {
+    let w = width(ui, p, marks, font);
+    if w > 0.0 { w + GAP } else { 0.0 }
+}
+
+/// The marks after a name a row has painted itself, its right end at
+/// `name_right` and its middle at `center_y` (`font` the size of the name).
+pub fn paint_after(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    p: &Palette,
+    marks: Marks,
+    name_right: f32,
+    center_y: f32,
+    font: f32,
+) -> Option<Rect> {
+    if marks.is_empty() {
+        return None;
+    }
+    paint_at(ui, painter, p, marks, Pos2::new(name_right + GAP, center_y), font)
+}
+
+/// `widgets::paint_elided` with the marks after the name: the name is cut
+/// first, so that they keep their room; a row too narrow for both shows the
+/// name alone. Whether the name was cut.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_elided(
+    ui: &egui::Ui,
+    p: &Palette,
+    marks: Marks,
+    text: &str,
+    left_center: Pos2,
+    width: f32,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> bool {
+    let room = room(ui, p, marks, font.size);
+    if room == 0.0 || text.is_empty() || width - room < font.size {
+        return crate::ui::widgets::paint_elided(ui, text, left_center, width, font, color);
+    }
+    let size = font.size;
+    let galley = crate::ui::widgets::elided_galley(ui, egui::RichText::new(text).font(font).color(color), width - room);
+    let pos = crate::ui::widgets::row_text_origin(ui.painter(), &galley, left_center.x, left_center.y);
+    let (cut, right) = (galley.elided, pos.x + galley.size().x);
+    ui.painter().galley(pos, galley, color);
+    paint_after(ui, ui.painter(), p, marks, right, left_center.y, size);
+    cut
+}
+
+/// A name `name` adds to `ui`, its marks after it whatever the direction of
+/// the layout: in a right-to-left row (a fact's value in the inventory's
+/// details) what is added first lands rightmost, so the marks go in first,
+/// the robot before the staff's tag. The name's output and the robot's
+/// rectangle.
+pub fn name_then_marks<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    marks: Marks,
+    font: f32,
+    name: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, Option<Rect>) {
+    let staff = Marks {
+        staff: marks.staff,
+        bot: false,
+    };
+    let bot = Marks {
+        staff: None,
+        bot: marks.bot,
+    };
+    if ui.layout().prefer_right_to_left() {
+        let robot = after_name(ui, p, bot, font).map(|r| r.rect);
+        after_name(ui, p, staff, font);
+        (name(ui), robot)
+    } else {
+        let shown = name(ui);
+        after_name(ui, p, staff, font);
+        (shown, after_name(ui, p, bot, font).map(|r| r.rect))
+    }
+}
+
+/// Room the robot takes after a name `font` points high painted without a
+/// `Ui` (`paint_bot_after`), the gap included; 0 for no robot.
+pub fn bot_room(bot: bool, font: f32) -> f32 {
+    if bot { GAP + icon_for_name(font) } else { 0.0 }
+}
+
+/// The robot after a name painted without a `Ui` (the classic name tags),
+/// its right end at `name_right` and its middle at `center_y`, faded with
+/// it: no tooltip there.
+pub fn paint_bot_after(painter: &egui::Painter, p: &Palette, name_right: f32, center_y: f32, font: f32, fade: f32) -> Rect {
+    let side = icon_for_name(font);
+    let ppp = painter.pixels_per_point();
+    let min = Pos2::new(name_right + GAP, center_y - side * 0.5);
+    let rect = Rect::from_min_size(
+        Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp),
+        Vec2::splat(side),
+    );
+    if let Some(icon) = crate::ui::icons::global(BOT_ICON) {
+        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(icon.id(), rect, whole, p.muted.gamma_multiply(fade));
+    }
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;'''
+
+[[patch]]
+id = "name-marks-long-tail-tests"
+why = "the robot-alone rule (flag, RLVa scope) and the room the rows keep"
+paths = ["crates/aurora-viewer/src/ui/name_marks.rs"]
+op = "literal"
+find = '''    #[test]
+    fn named_keeps_the_name_and_its_marks_apart() {'''
+replace = '''// aurora-local-patch: name-marks-long-tail-tests
+    #[test]
+    fn the_robot_alone_follows_the_flag_and_rlva_s_scope() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0x5D01);
+        let (bot, resident) = (Uuid::from_u128(0x5D02), Uuid::from_u128(0x5D03));
+        aurora_net::scripted_agents::note(
+            world.agent_id,
+            bot,
+            "hi",
+            aurora_net::scripted_agents::ImMeta {
+                bot: Some(true),
+                notice: None,
+            },
+        );
+        let robot = Marks { staff: None, bot: true };
+        assert_eq!(bot_in(&world, NameScope::World, &bot), robot);
+        assert_eq!(bot_in(&world, NameScope::Roster, &bot), robot);
+        assert!(bot_in(&world, NameScope::World, &resident).is_empty());
+        assert!(bot_in(&world, NameScope::World, &Uuid::nil()).is_empty());
+        assert_eq!(bot_only(true), robot);
+        assert!(bot_only(false).is_empty());
+        // @shownames: the robot goes where the name is a stand-in, and
+        // stays in the lists that keep the real name
+        world.rlva_configure(true);
+        assert!(world.rlva.receive(&aurora_net::ChatMessage {
+            from_name: "Marks fixture".into(),
+            source_id: Uuid::from_u128(0x5D04),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@shownames=n".into(),
+        }));
+        world.refresh_rlva_privacy();
+        assert!(bot_in(&world, NameScope::World, &bot).is_empty());
+        assert_eq!(bot_in(&world, NameScope::Roster, &bot), robot);
+    }
+
+    #[test]
+    fn the_room_after_a_name_is_its_marks_and_a_gap() {
+        with_ui(|ui, p| {
+            assert_eq!(room(ui, p, Marks::default(), 12.5), 0.0);
+            for marks in [Marks { staff: None, bot: true }, BOTH] {
+                assert_eq!(room(ui, p, marks, 12.5), width(ui, p, marks, 12.5) + GAP);
+            }
+            assert!(paint_after(ui, ui.painter(), p, Marks::default(), 10.0, 10.0, 12.5).is_none());
+            let r = paint_after(ui, ui.painter(), p, Marks { staff: None, bot: true }, 10.0, 10.0, 12.5).expect("robot");
+            assert!((r.left() - (10.0 + GAP)).abs() < 1.0);
+            assert_eq!(bot_room(false, 13.0), 0.0);
+            assert_eq!(bot_room(true, 13.0), GAP + icon_for_name(13.0));
+            let r = paint_bot_after(ui.painter(), p, 10.0, 20.0, 13.0, 0.5);
+            assert!((r.left() - (10.0 + GAP)).abs() < 1.0 && (r.center().y - 20.0).abs() < 1.0);
+        });
+    }
+
+    #[test]
+    fn the_marks_follow_the_name_in_either_direction() {
+        with_ui(|ui, p| {
+            for rtl in [false, true] {
+                let layout = if rtl {
+                    egui::Layout::right_to_left(egui::Align::Center)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                };
+                for marks in [Marks { staff: None, bot: true }, BOTH] {
+                    let (name, robot) = ui
+                        .with_layout(layout, |ui| name_then_marks(ui, p, marks, 9.5, |ui| ui.label("Helper Bot").rect))
+                        .inner;
+                    let robot = robot.expect("a robot");
+                    let staff = staff_tag::width(ui, p, marks.staff, 9.5);
+                    assert!(
+                        robot.left() >= name.right() + staff,
+                        "rtl {rtl} {marks:?}: {robot:?} after {name:?}"
+                    );
+                }
+                let (_, robot) = ui
+                    .with_layout(layout, |ui| name_then_marks(ui, p, Marks::default(), 9.5, |ui| ui.label("Someone")))
+                    .inner;
+                assert!(robot.is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn named_keeps_the_name_and_its_marks_apart() {'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-type"
+why = "a classic tag carries which of its lines the robot follows"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = '''Option<super::chat_bubbles::Bubble>,
+    )> = Vec::new();'''
+replace = '''Option<super::chat_bubbles::Bubble>,
+        // aurora-local-patch: name-marks-long-tail-classic-type
+        Option<usize>,
+    )> = Vec::new();'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-line"
+why = "the robot follows the name line of a bot, unless RLVa hides who they are (as on the plates)"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = "lines.push((name, col, 13.0));"
+replace = '''// aurora-local-patch: name-marks-long-tail-classic-line
+            let bot_line = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::World, &o.full_id)
+                .bot
+                .then_some(lines.len());
+            lines.push((name, col, 13.0));'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-push"
+why = "goes with name-marks-long-tail-classic-line"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = '''at,
+                alpha,
+                bubble,
+            ));'''
+replace = '''at,
+                alpha,
+                bubble,
+                bot_line, // aurora-local-patch: name-marks-long-tail-classic-push
+            ));'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-take"
+why = "goes with name-marks-long-tail-classic-type"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = "for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble) in tags {"
+replace = '''for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble, bot_line) in tags {
+        // aurora-local-patch: name-marks-long-tail-classic-take'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-room"
+why = "the tag widens for the robot after the name"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = "let max_w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);"
+replace = '''let max_w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+        // aurora-local-patch: name-marks-long-tail-classic-room
+        let bot_room = crate::ui::name_marks::bot_room(bot_line.is_some(), 13.0);
+        let max_w = match bot_line.and_then(|i| galleys.get(i)) {
+            Some(g) => max_w.max(g.size().x + bot_room),
+            None => max_w,
+        };'''
+
+[[patch]]
+id = "name-marks-long-tail-classic-paint"
+why = "the name and its robot centred together, the robot faded with the tag"
+paths = ["crates/aurora-viewer/src/ui/hud.rs"]
+op = "literal"
+find = '''for g in galleys {
+            let h = g.size().y;
+            let pos = Pos2::new(text_x, y);
+            let rect = Align2::CENTER_TOP.anchor_size(pos, g.size());'''
+replace = '''for (i, g) in galleys.into_iter().enumerate() {
+            let h = g.size().y;
+            // aurora-local-patch: name-marks-long-tail-classic-paint
+            let room = if bot_line == Some(i) { bot_room } else { 0.0 };
+            let pos = Pos2::new(text_x - room * 0.5, y);
+            let rect = Align2::CENTER_TOP.anchor_size(pos, g.size());
+            if room > 0.0 {
+                crate::ui::name_marks::paint_bot_after(&painter, p, rect.right(), rect.center().y, 13.0, fade);
+            }'''
+
+[[patch]]
+id = "name-marks-long-tail-group-members"
+why = '''a member's name in the group's list (Aurora style)'''
+paths = ["crates/aurora-viewer/src/ui/group_profile/members.rs"]
+op = "literal"
+find = '''widgets::paint_elided(
+                    ui,
+                    &name,
+                    Pos2::new(pic.right() + 8.0, row.center().y),'''
+replace = '''// aurora-local-patch: name-marks-long-tail-group-members
+                crate::ui::name_marks::paint_elided(
+                    ui,
+                    p,
+                    crate::ui::name_marks::bot_in(c.world, NameScope::Roster, &id),
+                    &name,
+                    Pos2::new(pic.right() + 8.0, row.center().y),'''
+
+[[patch]]
+id = "name-marks-long-tail-group-members-classic"
+why = '''a member's name in the classic list (panel_group_roles.xml)'''
+paths = ["crates/aurora-viewer/src/ui/group_profile/members.rs"]
+op = "literal"
+find = '''widgets::paint_elided(
+                    ui,
+                    name,
+                    Pos2::new(row.left() + 4.0, row.center().y),'''
+replace = '''// aurora-local-patch: name-marks-long-tail-group-members-classic
+                crate::ui::name_marks::paint_elided(
+                    ui,
+                    p,
+                    crate::ui::name_marks::bot_in(c.world, NameScope::Roster, id),
+                    name,
+                    Pos2::new(row.left() + 4.0, row.center().y),'''
+
+[[patch]]
+id = "name-marks-long-tail-chat-members"
+why = '''a participant's name in a conversation's members'''
+paths = ["crates/aurora-viewer/src/ui/chat/members.rs"]
+op = "literal"
+find = '''let cut = crate::ui::widgets::paint_elided(
+        ui,
+        &m.name,'''
+replace = '''// aurora-local-patch: name-marks-long-tail-chat-members
+    let cut = crate::ui::name_marks::paint_elided(
+        ui,
+        p,
+        crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::Roster, &m.id),
+        &m.name,'''
+
+[[patch]]
+id = "name-marks-long-tail-sidebar-field"
+why = '''an entry of the column carries its resident's marks'''
+paths = ["crates/aurora-viewer/src/ui/chat/sidebar.rs"]
+op = "literal"
+find = '''name: &'a str,
+    sub: Option<String>,'''
+replace = '''name: &'a str,
+    /// What follows the name (a private conversation's resident). // aurora-local-patch: name-marks-long-tail-sidebar-field
+    marks: crate::ui::name_marks::Marks,
+    sub: Option<String>,'''
+
+[[patch]]
+id = "name-marks-long-tail-sidebar-none"
+why = '''groups, conferences and the column's own entries have no marks'''
+paths = ["crates/aurora-viewer/src/ui/chat/sidebar.rs"]
+op = "regex"
+pattern = '^([ \t]*)name_color: None,$'
+replace = '''\g<0>
+\1marks: Default::default(), // aurora-local-patch: name-marks-long-tail-sidebar-none'''
+expect = 3
+
+[[patch]]
+id = "name-marks-long-tail-sidebar-private"
+why = '''a private conversation's resident'''
+paths = ["crates/aurora-viewer/src/ui/chat/sidebar.rs"]
+op = "literal"
+find = '''name: &name,
+                        sub: Some(sub),'''
+replace = '''name: &name,
+                        // aurora-local-patch: name-marks-long-tail-sidebar-private
+                        marks: if kind == Kind::Private {
+                            crate::ui::name_marks::bot_in(world, NameScope::Roster, &id)
+                        } else {
+                            Default::default()
+                        },
+                        sub: Some(sub),'''
+
+[[patch]]
+id = "name-marks-long-tail-sidebar-start"
+why = "a friend to start a conversation with"
+paths = ["crates/aurora-viewer/src/ui/chat/sidebar.rs"]
+op = "literal"
+find = '''name: &name,
+                            sub: Some(aurora_i18n::tr!("ui-chat-start-im").to_owned()),'''
+replace = '''name: &name,
+                            marks: crate::ui::name_marks::bot_in(world, NameScope::Roster, &id), // aurora-local-patch: name-marks-long-tail-sidebar-start
+                            sub: Some(aurora_i18n::tr!("ui-chat-start-im").to_owned()),'''
+
+[[patch]]
+id = "name-marks-long-tail-sidebar-draw"
+why = "the entry draws the marks after its name"
+paths = ["crates/aurora-viewer/src/ui/chat/sidebar.rs"]
+op = "literal"
+find = "let cut = crate::ui::widgets::paint_elided(ui, e.name, egui::pos2(x, name_y), right - x, font, name_color);"
+replace = "let cut = crate::ui::name_marks::paint_elided(ui, p, e.marks, e.name, egui::pos2(x, name_y), right - x, font, name_color); // aurora-local-patch: name-marks-long-tail-sidebar-draw"
+
+[[patch]]
+id = "name-marks-long-tail-voice"
+why = '''a participant's name in the voice controls'''
+paths = ["crates/aurora-viewer/src/ui/voice_controls.rs"]
+op = "literal"
+find = '''widgets::paint_elided(
+            ui,
+            &name,
+            egui::pos2(left, rect.center().y),'''
+replace = '''// aurora-local-patch: name-marks-long-tail-voice
+        crate::ui::name_marks::paint_elided(
+            ui,
+            p,
+            crate::ui::name_marks::bot_in(f.world, scope, &id),
+            &name,
+            egui::pos2(left, rect.center().y),'''
+
+[[patch]]
+id = "name-marks-long-tail-stage"
+why = '''a person's name under their tile on the call stage (not ours, not "Ringing …")'''
+paths = ["crates/aurora-viewer/src/ui/chat/stage.rs"]
+op = "literal"
+find = '''crate::ui::widgets::paint_elided(
+        ui,
+        &label,'''
+replace = '''// aurora-local-patch: name-marks-long-tail-stage
+    crate::ui::name_marks::paint_elided(
+        ui,
+        p,
+        crate::ui::name_marks::bot_in(world, NameScope::Roster, &person.id).filter(|_| !person.me && !person.waiting),
+        &label,'''
+
+[[patch]]
+id = "name-marks-long-tail-picker-room"
+why = '''a row of the avatar picker keeps room for the marks (Near me in the world's scope)'''
+paths = ["crates/aurora-viewer/src/ui/avatar_picker.rs"]
+op = "literal"
+find = "let color = super::colors::resident_name(world, id, p.ink);"
+replace = '''// aurora-local-patch: name-marks-long-tail-picker-room
+                            let scope = if self.tab == TAB_NEAR {
+                                NameScope::World
+                            } else {
+                                NameScope::Roster
+                            };
+                            let marks = crate::ui::name_marks::bot_in(world, scope, id);
+                            let room = crate::ui::name_marks::room(ui, p, marks, 12.0);
+                            let color = super::colors::resident_name(world, id, p.ink);'''
+
+[[patch]]
+id = "name-marks-long-tail-picker-width"
+why = "goes with name-marks-long-tail-picker-room"
+paths = ["crates/aurora-viewer/src/ui/avatar_picker.rs"]
+op = "literal"
+find = "(w - 12.0 - extra_w).max(20.0),"
+replace = "(w - 12.0 - extra_w - room).max(20.0), // aurora-local-patch: name-marks-long-tail-picker-width"
+
+[[patch]]
+id = "name-marks-long-tail-picker-draw"
+why = "the marks after the name"
+paths = ["crates/aurora-viewer/src/ui/avatar_picker.rs"]
+op = "literal"
+find = '''let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, rect.left() + 6.0, rect.center().y);
+                            ui.painter().galley(at, g, p.ink);'''
+replace = '''let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, rect.left() + 6.0, rect.center().y);
+                            // aurora-local-patch: name-marks-long-tail-picker-draw
+                            let name_right = at.x + g.size().x;
+                            ui.painter().galley(at, g, p.ink);
+                            crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, rect.center().y, 12.0);'''
+
+[[patch]]
+id = "name-marks-long-tail-pay"
+why = '''the payee's name on the pay card (a resident, in the world's scope as the name)'''
+paths = ["crates/aurora-viewer/src/ui/pay.rs"]
+op = "literal"
+find = "ui.label(RichText::new(&name).size(14.0).strong().color(p.ink));"
+replace = '''// aurora-local-patch: name-marks-long-tail-pay
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&name).size(14.0).strong().color(p.ink));
+                        let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::World, &payee.id);
+                        crate::ui::name_marks::after_name(ui, p, marks.filter(|_| !payee.group), 10.0);
+                    });'''
+
+[[patch]]
+id = "name-marks-long-tail-pay-classic"
+why = '''the payee's name in the classic pay window'''
+paths = ["crates/aurora-viewer/src/ui/pay.rs"]
+op = "literal"
+find = '''if ui.link(RichText::new(&name).color(p.violet_light)).clicked() && !payee.group {
+                    actions.push(PayAction::Profile(payee.id));
+                }'''
+replace = '''if ui.link(RichText::new(&name).color(p.violet_light)).clicked() && !payee.group {
+                    actions.push(PayAction::Profile(payee.id));
+                }
+                // aurora-local-patch: name-marks-long-tail-pay-classic
+                let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::World, &payee.id);
+                crate::ui::name_marks::after_name(ui, p, marks.filter(|_| !payee.group), 9.5);'''
+
+[[patch]]
+id = "name-marks-long-tail-land-room"
+why = '''a resident of a parcel's access or ban list keeps room for the marks (classic)'''
+paths = ["crates/aurora-viewer/src/ui/land/access.rs"]
+op = "literal"
+find = "job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - dur_w - 10.0);"
+replace = '''// aurora-local-patch: name-marks-long-tail-land-room
+                                        let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::Roster, &e.id);
+                                        let room = crate::ui::name_marks::room(ui, p, marks, 12.0);
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - dur_w - 10.0 - room);'''
+
+[[patch]]
+id = "name-marks-long-tail-land-draw"
+why = "goes with name-marks-long-tail-land-room"
+paths = ["crates/aurora-viewer/src/ui/land/access.rs"]
+op = "literal"
+find = '''let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, rect.left() + 5.0, rect.center().y);
+                                        ui.painter().galley(at, g, p.ink);'''
+replace = '''let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, rect.left() + 5.0, rect.center().y);
+                                        let name_right = at.x + g.size().x; // aurora-local-patch: name-marks-long-tail-land-draw
+                                        ui.painter().galley(at, g, p.ink);
+                                        crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, rect.center().y, 12.0);'''
+
+[[patch]]
+id = "name-marks-long-tail-person-room"
+why = '''a resident's row of the parcel's and the estate's lists (Aurora style) keeps room for the marks'''
+paths = ["crates/aurora-viewer/src/ui/sheet.rs"]
+op = "literal"
+find = '''let mut job = semibold(ui, row.name, 12.5, p.ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);'''
+replace = '''// aurora-local-patch: name-marks-long-tail-person-room
+    let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::Roster, &row.id).filter(|_| !row.group);
+    let room = crate::ui::name_marks::room(ui, p, marks, 12.5);
+    let mut job = semibold(ui, row.name, 12.5, p.ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((text_w - room).max(0.0));'''
+
+[[patch]]
+id = "name-marks-long-tail-person-draw"
+why = "goes with name-marks-long-tail-person-room"
+paths = ["crates/aurora-viewer/src/ui/sheet.rs"]
+op = "literal"
+find = "ui.painter().galley(egui::pos2(text_left, top), name_g, p.ink);"
+replace = '''let name_right = text_left + name_g.size().x; // aurora-local-patch: name-marks-long-tail-person-draw
+    ui.painter().galley(egui::pos2(text_left, top), name_g, p.ink);
+    crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, top + name_h * 0.5, 12.5);'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-text"
+why = "a name cell says how wide it painted the name, for the marks after it"
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = "fn row_text(ui: &egui::Ui, text: &str, left_center: egui::Pos2, width: f32, col: Color32, bold: bool) {"
+replace = '''// aurora-local-patch: name-marks-long-tail-contacts-text
+fn row_text(ui: &egui::Ui, text: &str, left_center: egui::Pos2, width: f32, col: Color32, bold: bool) -> f32 {'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-text-width"
+why = "goes with name-marks-long-tail-contacts-text"
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = '''ui.painter().galley(pos, galley, col);
+}
+
+/// Picture (or initials) of an avatar or a group in a list row.'''
+replace = '''let shown = galley.size().x; // aurora-local-patch: name-marks-long-tail-contacts-text-width
+    ui.painter().galley(pos, galley, col);
+    shown
+}
+
+/// Picture (or initials) of an avatar or a group in a list row.'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-friends"
+why = '''the marks after a friend's first name column'''
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = "row_text(ui, text, egui::pos2(x + 4.0, rect.center().y), name_w - 6.0, col, r.online);"
+replace = '''// aurora-local-patch: name-marks-long-tail-contacts-friends
+                        let room = crate::ui::name_marks::room(ui, p, marks, 12.5);
+                        let shown = row_text(ui, text, egui::pos2(x + 4.0, rect.center().y), name_w - 6.0 - room, col, r.online);
+                        crate::ui::name_marks::paint_after(
+                            ui,
+                            ui.painter(),
+                            p,
+                            std::mem::take(&mut marks),
+                            x + 4.0 + shown,
+                            rect.center().y,
+                            12.5,
+                        );'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-friends-marks"
+why = "goes with name-marks-long-tail-contacts-friends: the first column only"
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = '''let mut x = rect.left() + status_w;
+                    for (_, _, which) in &names {'''
+replace = '''let mut x = rect.left() + status_w;
+                    let mut marks = crate::ui::name_marks::bot_in(world, NameScope::Roster, &r.id); // aurora-local-patch: name-marks-long-tail-contacts-friends-marks
+                    for (_, _, which) in &names {'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-sets"
+why = '''a member's name in the contacts window's contact sets'''
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = "let col = crate::ui::colors::resident_name(world, id, color.unwrap_or(if *on { p.ink } else { p.muted }));"
+replace = '''let col = crate::ui::colors::resident_name(world, id, color.unwrap_or(if *on { p.ink } else { p.muted }));
+                            // aurora-local-patch: name-marks-long-tail-contacts-sets
+                            let marks = crate::ui::name_marks::bot_in(world, NameScope::Roster, id);
+                            let room = crate::ui::name_marks::room(ui, p, marks, 12.5);'''
+
+[[patch]]
+id = "name-marks-long-tail-contacts-sets-draw"
+why = "goes with name-marks-long-tail-contacts-sets"
+paths = ["crates/aurora-viewer/src/ui/contacts.rs"]
+op = "literal"
+find = '''rect.right() - x - 4.0,
+                                egui::TextStyle::Body,
+                            );
+                            crate::ui::widgets::paint_row_text(ui.painter(), galley, x, rect.center().y, col);'''
+replace = '''rect.right() - x - 4.0 - room,
+                                egui::TextStyle::Body,
+                            );
+                            let name_right = x + galley.size().x; // aurora-local-patch: name-marks-long-tail-contacts-sets-draw
+                            crate::ui::widgets::paint_row_text(ui.painter(), galley, x, rect.center().y, col);
+                            crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, rect.center().y, 12.5);'''
+
+[[patch]]
+id = "name-marks-long-tail-log"
+why = '''a private conversation's resident in the conversation log'''
+paths = ["crates/aurora-viewer/src/ui/conversation_log.rs"]
+op = "literal"
+find = "let name_job = highlighted(name, filter, egui::FontId::proportional(12.5), name_color, p.violet, name_width);"
+replace = '''// aurora-local-patch: name-marks-long-tail-log
+        let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::Roster, &c.participant)
+            .filter(|_| c.kind == Kind::Private);
+        let room = crate::ui::name_marks::room(ui, p, marks, 12.5);
+        let name_job = highlighted(
+            name,
+            filter,
+            egui::FontId::proportional(12.5),
+            name_color,
+            p.violet,
+            (name_width - room).max(0.0),
+        );'''
+
+[[patch]]
+id = "name-marks-long-tail-log-draw"
+why = "goes with name-marks-long-tail-log"
+paths = ["crates/aurora-viewer/src/ui/conversation_log.rs"]
+op = "literal"
+find = '''ui.painter()
+            .galley(egui::pos2(x, rect.center().y - name_galley.size().y * 0.5), name_galley, name_color);'''
+replace = '''let name_right = x + name_galley.size().x; // aurora-local-patch: name-marks-long-tail-log-draw
+        ui.painter()
+            .galley(egui::pos2(x, rect.center().y - name_galley.size().y * 0.5), name_galley, name_color);
+        crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, rect.center().y, 12.5);'''
+
+[[patch]]
+id = "name-marks-long-tail-people-sheet"
+why = '''the person's name at the head of People's sheet keeps room for the marks'''
+paths = ["crates/aurora-viewer/src/ui/people/sheet.rs"]
+op = "literal"
+find = '''let mut job = egui::text::LayoutJob::single_section(display, semibold(ui, 15.0, p.ink));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);'''
+replace = '''// aurora-local-patch: name-marks-long-tail-people-sheet
+    let marks = crate::ui::name_marks::bot_in(world, scope, &id);
+    let room = crate::ui::name_marks::room(ui, p, marks, 15.0);
+    let mut job = egui::text::LayoutJob::single_section(display, semibold(ui, 15.0, p.ink));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((width - room).max(0.0));'''
+
+[[patch]]
+id = "name-marks-long-tail-people-sheet-draw"
+why = "goes with name-marks-long-tail-people-sheet"
+paths = ["crates/aurora-viewer/src/ui/people/sheet.rs"]
+op = "literal"
+find = "ui.painter().galley(Pos2::new(left, top), name_g, p.ink);"
+replace = '''let name_right = left + name_g.size().x; // aurora-local-patch: name-marks-long-tail-people-sheet-draw
+    ui.painter().galley(Pos2::new(left, top), name_g, p.ink);
+    crate::ui::name_marks::paint_after(ui, ui.painter(), p, marks, name_right, top + name_h * 0.5, 15.0);'''
+
+[[patch]]
+id = "name-marks-long-tail-inventory-field"
+why = "the residents the details and the properties name who are bots"
+paths = ["crates/aurora-viewer/src/ui/inventory.rs"]
+op = "literal"
+find = "pub hidden_names: HiddenNames,"
+replace = '''pub hidden_names: HiddenNames,
+    /// Which of the residents the details and the properties name are bots
+    /// (`world::scripted_agents`). // aurora-local-patch: name-marks-long-tail-inventory-field
+    pub bots: HashSet<Uuid>,'''
+
+[[patch]]
+id = "name-marks-long-tail-inventory-init"
+why = "goes with name-marks-long-tail-inventory-field"
+paths = ["crates/aurora-viewer/src/ui/inventory.rs"]
+op = "literal"
+find = "hidden_names: Default::default(),"
+replace = '''hidden_names: Default::default(),
+            bots: Default::default(), // aurora-local-patch: name-marks-long-tail-inventory-init'''
+
+[[patch]]
+id = "name-marks-long-tail-inventory-fill"
+why = "the owner and the creator of the selection and of an open properties window"
+paths = ["crates/aurora-viewer/src/ui/inventory.rs"]
+op = "regex"
+pattern = '(\n([ \t]*)hide_residents\(world, (&?it), &mut facts\.hidden_names\);)'
+replace = '''\n\2// aurora-local-patch: name-marks-long-tail-inventory-fill
+\2facts.bots.extend(
+\2    [it.owner, it.creator]
+\2        .into_iter()
+\2        .filter(|id| crate::world::scripted_agents::is_bot(world, id)),
+\2);\1'''
+expect = 2
+
+[[patch]]
+id = "name-marks-long-tail-details"
+why = '''the creator's link in the Aurora details, the robot after it (a stand-in returned before); a fact's value is laid out right to left, so `name_then_marks` puts the robot in first'''
+paths = ["crates/aurora-viewer/src/ui/inventory/aurora/details.rs"]
+op = "literal"
+find = '''let link = ui
+        .add(egui::Label::new(egui::RichText::new(name).size(size).color(p.violet_light)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);'''
+replace = '''// aurora-local-patch: name-marks-long-tail-details
+    // (a fact's value is laid out right to left: `name_then_marks` keeps the
+    // robot after the name either way)
+    let marks = crate::ui::name_marks::bot_only(facts.bots.contains(&id));
+    let (link, _) = crate::ui::name_marks::name_then_marks(ui, p, marks, size * 0.75, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(name).size(size).color(p.violet_light)).sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    });'''
+
+[[patch]]
+id = "name-marks-long-tail-properties-field"
+why = "the properties panel knows which of its residents are bots"
+paths = ["crates/aurora-viewer/src/ui/inventory/properties.rs"]
+op = "literal"
+find = '''pub hidden: &'a HiddenNames,'''
+replace = '''pub hidden: &'a HiddenNames,
+    /// Which of them are bots (`world::scripted_agents`). // aurora-local-patch: name-marks-long-tail-properties-field
+    pub bots: &'a HashSet<Uuid>,'''
+
+[[patch]]
+id = "name-marks-long-tail-properties-take"
+why = "goes with name-marks-long-tail-properties-field"
+paths = ["crates/aurora-viewer/src/ui/inventory/properties.rs"]
+op = "literal"
+find = '''names,
+        hidden,
+        images,
+        wanted_images,
+    } = data;'''
+replace = '''names,
+        hidden,
+        bots, // aurora-local-patch: name-marks-long-tail-properties-take
+        images,
+        wanted_images,
+    } = data;'''
+
+[[patch]]
+id = "name-marks-long-tail-properties-pass"
+why = '''the inventory's properties pass the bots it gathered'''
+paths = ["crates/aurora-viewer/src/ui/inventory/properties.rs"]
+op = "literal"
+find = "hidden: &facts.hidden_names,"
+replace = '''hidden: &facts.hidden_names,
+            bots: &facts.bots, // aurora-local-patch: name-marks-long-tail-properties-pass'''
+
+[[patch]]
+id = "name-marks-long-tail-properties-link"
+why = '''the robot after a resident's link (classic properties, inventory and object contents)'''
+paths = ["crates/aurora-viewer/src/ui/inventory/properties.rs"]
+op = "literal"
+find = '''ResidentLabel::Link(name) => {
+                            if ui
+                                .link(RichText::new(name).size(12.0).color(p.violet_light))
+                                .on_hover_text(resident.to_string())
+                                .clicked()
+                            {
+                                response.profile = Some(resident);
+                            }
+                        }'''
+replace = '''ResidentLabel::Link(name) => {
+                            // aurora-local-patch: name-marks-long-tail-properties-link
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .link(RichText::new(name).size(12.0).color(p.violet_light))
+                                    .on_hover_text(resident.to_string())
+                                    .clicked()
+                                {
+                                    response.profile = Some(resident);
+                                }
+                                let marks = crate::ui::name_marks::bot_only(bots.contains(&resident));
+                                crate::ui::name_marks::after_name(ui, p, marks, 9.0);
+                            });
+                        }'''
+
+[[patch]]
+id = "name-marks-long-tail-task-properties"
+why = '''an object's item: its owner and creator who are bots'''
+paths = ["crates/aurora-viewer/src/build/ui/item_properties.rs"]
+op = "literal"
+find = "let mut hidden = crate::ui::inventory::HiddenNames::new();"
+replace = '''// aurora-local-patch: name-marks-long-tail-task-properties
+    let bots: std::collections::HashSet<Uuid> = [item.owner_id, item.creator_id]
+        .into_iter()
+        .filter(|id| crate::world::scripted_agents::is_bot(world, id))
+        .collect();
+    let mut hidden = crate::ui::inventory::HiddenNames::new();'''
+
+[[patch]]
+id = "name-marks-long-tail-task-properties-pass"
+why = "goes with name-marks-long-tail-task-properties"
+paths = ["crates/aurora-viewer/src/build/ui/item_properties.rs"]
+op = "literal"
+find = "hidden: &hidden,"
+replace = '''hidden: &hidden,
+                    bots: &bots, // aurora-local-patch: name-marks-long-tail-task-properties-pass'''
+
+[[patch]]
+id = "name-marks-long-tail-tip-field"
+why = "a tip carries the marks of the avatar it is about"
+paths = ["crates/aurora-viewer/src/hover_tips.rs"]
+op = "literal"
+find = '''pub legacy: String,
+}'''
+replace = '''pub legacy: String,
+    /// What follows an avatar's name (`ui::name_marks`). // aurora-local-patch: name-marks-long-tail-tip-field
+    pub marks: crate::ui::name_marks::Marks,
+}'''
+
+[[patch]]
+id = "name-marks-long-tail-tip-avatar"
+why = '''an avatar's tip: their marks (no tip at all where RLVa hides the name, `rlva_allows`)'''
+paths = ["crates/aurora-viewer/src/hover_tips.rs"]
+op = "literal"
+find = '''inspect: TipAction::Profile(id),
+        legacy,
+    }'''
+replace = '''inspect: TipAction::Profile(id),
+        legacy,
+        marks: crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::World, &id), // aurora-local-patch: name-marks-long-tail-tip-avatar
+    }'''
+
+[[patch]]
+id = "name-marks-long-tail-tip-none"
+why = "objects and land have no marks"
+paths = ["crates/aurora-viewer/src/hover_tips.rs"]
+op = "regex"
+pattern = '^([ \t]*)kind: TipKind::(Object|Land),$'
+replace = '''\g<0>
+\1marks: Default::default(), // aurora-local-patch: name-marks-long-tail-tip-none'''
+expect = 2
+
+[[patch]]
+id = "name-marks-long-tail-tip-title"
+why = '''the marks after the avatar's name in the bubble and the card'''
+paths = ["crates/aurora-viewer/src/ui/hover_tips.rs"]
+op = "literal"
+find = '''fn title(ui: &mut egui::Ui, p: &Palette, tip: &Tip, size: f32) {
+    ui.add(egui::Label::new(semibold(ui, &tip.title, size, p.ink)).truncate());'''
+replace = '''fn title(ui: &mut egui::Ui, p: &Palette, tip: &Tip, size: f32) {
+    // aurora-local-patch: name-marks-long-tail-tip-title
+    if tip.marks.is_empty() {
+        ui.add(egui::Label::new(semibold(ui, &tip.title, size, p.ink)).truncate());
+    } else {
+        ui.horizontal(|ui| {
+            let room = crate::ui::name_marks::after_name_width(ui, p, tip.marks, 9.5) + ui.spacing().item_spacing.x;
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - room).max(0.0));
+                ui.add(egui::Label::new(semibold(ui, &tip.title, size, p.ink)).truncate());
+            });
+            crate::ui::name_marks::after_name(ui, p, tip.marks, 9.5);
+        });
+    }'''
+
+[[patch]]
+id = "name-marks-long-tail-tip-legacy"
+why = '''the marks after the Legacy Viewer's text tip of an avatar'''
+paths = ["crates/aurora-viewer/src/ui/hover_tips.rs"]
+op = "literal"
+find = "ui.add(egui::Label::new(RichText::new(&tip.legacy).size(12.5).color(p.ink)).extend());"
+replace = '''ui.add(egui::Label::new(RichText::new(&tip.legacy).size(12.5).color(p.ink)).extend());
+            crate::ui::name_marks::after_name(ui, p, tip.marks, 9.5); // aurora-local-patch: name-marks-long-tail-tip-legacy'''
+
+[[patch]]
+id = "name-marks-long-tail-tip-readout"
+why = '''the marks after the avatar's name in the readout'''
+paths = ["crates/aurora-viewer/src/ui/hover_tips.rs"]
+op = "literal"
+find = "ui.label(semibold(ui, &tip.title, 12.5, p.ink));"
+replace = '''ui.label(semibold(ui, &tip.title, 12.5, p.ink));
+        crate::ui::name_marks::after_name(ui, p, tip.marks, 9.0); // aurora-local-patch: name-marks-long-tail-tip-readout'''
+
+[[patch]]
+id = "name-marks-long-tail-minimap"
+why = '''the mini-map's tooltip on an avatar: the marks after its line'''
+paths = ["crates/aurora-viewer/src/ui/minimap.rs"]
+op = "literal"
+find = '''let name = avatar_name(world, &id, opts.mini_avatar_name_format);
+            resp.clone().on_hover_text_at_pointer(aurora_i18n::tr!(
+                "status-name-distance-d-m",
+                name = name.to_string(),
+                d = aurora_i18n::number_text(&format!("{:.2}", d))
+            ));'''
+replace = '''let name = avatar_name(world, &id, opts.mini_avatar_name_format);
+            let text = aurora_i18n::tr!(
+                "status-name-distance-d-m",
+                name = name.to_string(),
+                d = aurora_i18n::number_text(&format!("{:.2}", d))
+            );
+            // aurora-local-patch: name-marks-long-tail-minimap
+            let marks = crate::ui::name_marks::bot_in(world, crate::world::names::NameScope::World, &id);
+            if marks.is_empty() {
+                resp.clone().on_hover_text_at_pointer(text);
+            } else {
+                resp.clone().on_hover_ui_at_pointer(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(text);
+                        crate::ui::name_marks::after_name(ui, p, marks, 9.5);
+                    });
+                });
+            }'''
+
+[[patch]]
+id = "name-marks-long-tail-architecture"
+why = "the architecture line of ui/name_marks.rs names the places of this patch"
+paths = ["ARCHITECTURE.md"]
+op = "literal"
+find = "never written into a name string <!-- // aurora-local-patch: name-marks-architecture --> |"
+replace = '''never written into a name string <!-- // aurora-local-patch: name-marks-architecture --> <!-- // aurora-local-patch: name-marks-long-tail-architecture --> the robot alone (`bot_in`, `room`, `paint_after`, `paint_elided`, `paint_bot_after`) in the classic tags, member and access lists, the Conversations column, voice, pay, the picker, the contacts window, the conversation log, People's sheet, the inventory's creator, the hover tips and the mini-map |'''

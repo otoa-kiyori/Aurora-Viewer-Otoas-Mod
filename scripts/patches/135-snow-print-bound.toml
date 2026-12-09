@@ -1,0 +1,337 @@
+# Aurora Weather: the snow footprints no longer grow without end, and the
+# drawing of their map is bounded. The picture is the same but for the
+# oldest prints of a very full map (part 2).
+#
+# The defect: the footprints' pass clears a 2048 x 2048 map and draws every
+# print the region keeps (up to 16,384) on every frame that adds a print,
+# and twice a second otherwise. Since upstream 3a290ef11 (#6012) each print
+# is far dearer: its quad is padded by the snow it pushed aside (0.4 m on
+# every side), the map has four times the texels and the fragment shader
+# is heavier, so a foot's print covers about 4,700 texels (67 before) and
+# a moving prim's up to 137,000. A full list of feet is the map drawn 18
+# times over, a full list of wide prims 500 times: the GPU part
+# `g_weather_memory` went from 0.2 ms to 650-700 ms a frame within minutes,
+# and the Weather window's clean-up button brought the frame rate back at
+# once. And the list fills by itself: every press is added to it, so a foot
+# going back and forth (a dance, a swinging leg) adds a print and a join
+# each way, and a linkset a script keeps turning or swaying (a tree in the
+# wind) adds a print for each prim at its bottom at every swing, at the
+# same places, for as long as it lasts.
+#
+# What, in three parts that share their report and their test scenario:
+#
+# 1. The list (files/snow-print-bound/snow_print_memory.rs, a child module
+#    of scene/snow_trail.rs). Every print is pressed exactly as before; a
+#    print pressed where the same foot, body part or linkset already
+#    pressed one of the same shape takes that one's place in the list when
+#    that one is no deeper now (its weight filled in by the snow fallen
+#    since, as the shader has it). The map keeps the deepest print at each
+#    place and prints fill in at one rate, so the older print showed
+#    nothing the newer does not, now or later: the picture is the same, to
+#    the place's tolerance (4 mm, centre, size, height and turn together;
+#    the print removed lies within 8 mm of the one that stands for it,
+#    half a texel of the map at its finest, 1.56 cm). An older print that
+#    is still deeper stays. A straight walk and a vehicle's track keep
+#    every print. Each presser remembers its latest prints for this (2,048 a
+#    foot, 256 a body part, 8,192 a linkset), dropped with the avatar, the
+#    linkset or the prints. No rule that decides when a print is pressed is
+#    changed.
+#
+# 2. The drawing (files/snow-print-bound/snow_print_budget.rs): a limit on
+#    what one drawing of the map costs, whatever fills the list. The prints
+#    uploaded for the pass are the newest whose padded quads, as
+#    `vs_snow_print` places them on the map, fit TEXEL_BUDGET (twice the
+#    map, about half a millisecond; the figure and its measurement in the
+#    file): the newest 1,770 footprints at the 32 m reach and about 7,080
+#    at 64 m, or the newest 61 and 244 of the widest prints a prim presses.
+#    The oldest on the map are left out first, as the list itself drops
+#    them; a print that is drawn looks exactly as before. This is the one
+#    visible change: where more prints than that lie on the map at once,
+#    the oldest of them are not drawn, where they stayed until the falling
+#    snow had filled them in (the `over_budget` count of the report says
+#    when). The quads are counted before the shader's shelter test (the
+#    worst case), and a print whose quad cannot touch the map counts for
+#    nothing, so the prints are chosen again when the map moves. They are
+#    counted on the map as it was made (`Map`: its texels a side, and the
+#    size the prints are drawn at, which is 1 here; patch 137 gives both a
+#    setting), and the budget is the same share of a map of fewer texels
+#    (`budget_on`). The pass
+#    still redraws every 500 ms when nothing changed: what it reads changes
+#    slowly without any print changing (the snow fallen since each print,
+#    the snow memory a lying body sinks into, the shelter map while the
+#    shadows are on), so that period is kept.
+#
+# 3. The report: with AURORA_PROFILE=1, once a second beside the frame
+#    profile's summary, one line of counts (no name, no id):
+#    `snow prints: list=<kept> pressed feet=<n> joins=<n> body=<n>
+#    joints=<n> objects=<n> replaced=<left the list: a new one took their
+#    place> largest=<half length, m> watched avatars=<n> linksets=<n> |
+#    drawn=<uploaded> texels=<of their quads on the map>
+#    over_budget=<left out> redraws=<this second>`.
+#
+# Test variables (docs/TESTING.md): AURORA_DEMO_SNOW_PRINTS=<count>[,<half
+# length m>[,every|once[,<round m>]]] fills the list with wide prints
+# round the demo's avatar, and can mark it changed on every frame
+# (files/snow-print-bound/demo_snow_prints.rs);
+# AURORA_SNOW_PRINT_BUDGET=<texels> sets the budget for a launch (0: no
+# bound, the pass as before), to measure one against the other.
+#
+# Not done here: a print pressed where no snow lies (indoors, under a roof)
+# is still kept in the list and dropped by the renderer, as before: telling
+# it on the processor needs the shelter map, which only the GPU has. And
+# the pass still draws its prints again at each drawing: keeping every
+# print at a bounded cost needs the map kept between drawings and only
+# what changed drawn over it (README, patch 135).
+#
+# Nothing is sent, stored or written; no setting; no interface text.
+# Needs no other patch (patch 134 fixes another defect of the same pass;
+# each works without the other). Apply or skip the whole file.
+
+[[patch]]
+id = "snow-print-bound-budget"
+why = "the quad of a print in texels, the newest that fit the budget, the figures of the drawing"
+op = "add_file"
+paths = ["crates/aurora-render/src/snow_print_budget.rs"]
+source = "files/snow-print-bound/snow_print_budget.rs"
+
+[[patch]]
+id = "snow-print-bound-render-mod"
+why = "its module (public: the viewer reads the figures)"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "mod soft_shadows;"
+replace = """pub mod snow_print_budget; // aurora-local-patch: snow-print-bound-render-mod
+mod soft_shadows;"""
+
+[[patch]]
+id = "snow-print-bound-state"
+why = "what the prints uploaded were chosen for, with the footprints' other bookkeeping"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "drawn: Option<SnowTrailDrawn>,"
+replace = """drawn: Option<SnowTrailDrawn>,
+    // aurora-local-patch: snow-print-bound-state
+    /// The prints uploaded: the newest that fit the texel budget on the
+    /// map (snow_print_budget.rs).
+    bound: crate::snow_print_budget::Bound,"""
+
+[[patch]]
+id = "snow-print-bound-stale"
+why = "the prints are chosen again when the map moved: a print counts only while its quad can be on it"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let stale = self.snow_trail.prints.as_ref().is_none_or(|p| p.1 != f.snow_prints_gen);"
+replace = """let stale = self.snow_trail.prints.as_ref().is_none_or(|p| p.1 != f.snow_prints_gen);
+            // aurora-local-patch: snow-print-bound-stale
+            let map = crate::snow_print_budget::Map::new(&self.snow_trail.uniform, self.water_effects.snow_trail_size);
+            let stale = self.snow_trail.bound.stale(stale, &map);"""
+
+[[patch]]
+id = "snow-print-bound-newest"
+why = "the newest prints whose quads fit the budget are uploaded, not the whole list"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let n = prints.len().min(MAX_SNOW_PRINTS);"
+replace = """// aurora-local-patch: snow-print-bound-newest
+                let n = self.snow_trail.bound.keep(prints, &map, MAX_SNOW_PRINTS);"""
+
+[[patch]]
+id = "snow-print-bound-stats-field"
+why = "the figures of the drawing, for the frame profile"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = "pub gpu_weather: Option<[f32; 6]>,"
+replace = """pub gpu_weather: Option<[f32; 6]>,
+    // aurora-local-patch: snow-print-bound-stats-field
+    /// The snow footprints' drawing: the prints kept, those drawn and their
+    /// texels, those the budget left out (snow_print_budget.rs).
+    pub snow_prints: crate::snow_print_budget::Stats,"""
+
+[[patch]]
+id = "snow-print-bound-stats"
+why = "the frame's figures, a drawing of the map counted once"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);"
+replace = """stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
+        // aurora-local-patch: snow-print-bound-stats
+        stats.snow_prints = self.snow_trail.bound.stats(self.snow_trail.drawn.as_ref().map(|d| d.3));"""
+
+[[patch]]
+id = "snow-print-bound-memory"
+why = "each presser's latest prints, the rule that lets a print take another's place, the counts and the report"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/snow_print_memory.rs"]
+source = "files/snow-print-bound/snow_print_memory.rs"
+
+[[patch]]
+id = "snow-print-bound-scene-mod"
+why = "a child module of the footprints: it reads the list, and its tests the prints' rules"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+find = 'const FEET: [&str; 2] = ["L_FOOT", "R_FOOT"];'
+replace = '''// aurora-local-patch: snow-print-bound-scene-mod
+/// One print for one place: what each presser pressed lately, and the
+/// counts of it for the frame profile.
+#[path = "snow_print_memory.rs"]
+mod memory;
+
+const FEET: [&str; 2] = ["L_FOOT", "R_FOOT"];'''
+
+[[patch]]
+id = "snow-print-bound-field"
+why = "the memories and the counts, with the footprints' other state"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+find = "objects: HashMap<Uuid, (glam::Vec2, Quat)>,"
+replace = """objects: HashMap<Uuid, (glam::Vec2, Quat)>,
+    // aurora-local-patch: snow-print-bound-field
+    /// Each presser's latest prints, and what was pressed since the last
+    /// report (snow_print_memory.rs).
+    memory: memory::Memory,"""
+
+[[patch]]
+id = "snow-print-bound-clear"
+why = "the prints gone, nothing stands anywhere"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "insert_fn_start"
+fn = "clear"
+impl = "SnowTrails"
+expect_sig = 'pub fn clear\(&mut self\)'
+body = '''
+self.memory.clear();
+'''
+
+[[patch]]
+id = "snow-print-bound-foot"
+why = "a foot's print and its join take the place of those it pressed there, no deeper now"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = """pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
+                }"""
+replace = """pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
+                }
+                // aurora-local-patch: snow-print-bound-foot
+                let who = memory::Presser::Foot(o.full_id, k as u8);
+                scene.snow_trails.settle(who, fallen, &pressed);"""
+
+[[patch]]
+id = "snow-print-bound-parts"
+why = "a body part's and a joint's prints, the same"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "regex"
+fn = "press"
+expect = 2
+pattern = '''scene\.snow_trails\.parts\.entry\(key\)\.or_default\(\)\.add\(print, spacing, &mut pressed\);'''
+replace = '''scene.snow_trails.parts.entry(key).or_default().add(print, spacing, &mut pressed);
+                // aurora-local-patch: snow-print-bound-parts
+                scene.snow_trails.settle(memory::Presser::part(key, BODY.len()), fallen, &pressed);'''
+
+[[patch]]
+id = "snow-print-bound-object"
+why = "a moving linkset's prints, the same: turned or swayed where it stands, it keeps one print a prim at each place"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = """if let Some(print) = object_print(*m, ground_along(up, hit, m.w_axis.truncate().truncate()), fallen) {
+                    pressed.push(print);
+                }"""
+replace = """if let Some(print) = object_print(*m, ground_along(up, hit, m.w_axis.truncate().truncate()), fallen) {
+                    pressed.push(print);
+                    // aurora-local-patch: snow-print-bound-object
+                    scene.snow_trails.settle(memory::Presser::Linkset(v.id), fallen, &pressed);
+                }"""
+
+[[patch]]
+id = "snow-print-bound-settled"
+why = "the prints replaced leave the list before the frame's are added; the memories go with the feet and the linksets no longer watched"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = "trails.objects.retain(|k, _| seen_objects.contains(k));"
+replace = """trails.objects.retain(|k, _| seen_objects.contains(k));
+        // aurora-local-patch: snow-print-bound-settled
+        trails.settled(&seen, &seen_objects);"""
+
+[[patch]]
+id = "snow-print-bound-report"
+why = "the footprints' line beside the frame profile's summary of the same second"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);"
+replace = """let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
+        // aurora-local-patch: snow-print-bound-report
+        if logged {
+            self.scene.snow_trails.report(&self.last_render.snow_prints);
+        }"""
+
+[[patch]]
+id = "snow-print-bound-demo"
+why = "AURORA_DEMO_SNOW_PRINTS: the list filled with wide prints round the avatar"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/demo_snow_prints.rs"]
+source = "files/snow-print-bound/demo_snow_prints.rs"
+
+[[patch]]
+id = "snow-print-bound-demo-mod"
+why = "a child module of the demo"
+paths = ["crates/aurora-viewer/src/demo.rs"]
+op = "literal"
+find = """#[path = "demo_snow_drifts.rs"]
+pub mod snow_drifts;"""
+replace = """#[path = "demo_snow_drifts.rs"]
+pub mod snow_drifts;
+// aurora-local-patch: snow-print-bound-demo-mod
+/// AURORA_DEMO_SNOW_PRINTS: the region's footprints filled with wide prints
+/// round the avatar.
+#[path = "demo_snow_prints.rs"]
+pub mod snow_prints;"""
+
+[[patch]]
+id = "snow-print-bound-demo-tick"
+why = "the prints pressed once, round where the demo's avatar stands"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "crate::demo::footprints::tick(&mut self.scene, self.frame_count);"
+replace = """crate::demo::footprints::tick(&mut self.scene, self.frame_count);
+            // aurora-local-patch: snow-print-bound-demo-tick
+            crate::demo::snow_prints::tick(&mut self.scene, self.frame_count, self.world.agent.position);"""
+
+[[patch]]
+id = "snow-print-bound-doc"
+why = "the two test variables in the weather table"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "| `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |"
+replace = '''| `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
+| `AURORA_DEMO_SNOW_PRINTS=<count>[,<half length m>[,every\|once[,<round m>]]]` | The footprints' list filled with wide prints round the avatar <!-- // aurora-local-patch: snow-print-bound-doc --> |
+| `AURORA_SNOW_PRINT_BUDGET=<texels>` | The most texels the footprints drawn cover together, for the launch (0: no bound) |'''
+
+[[patch]]
+id = "snow-print-bound-details"
+why = "the two test variables in the details"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """Capture some minutes apart.
+  `AURORA_RAIN_DEBUG=1` colours the"""
+replace = '''Capture some minutes apart.
+  `AURORA_DEMO_SNOW_PRINTS=<count>[,<half length m>[,every|once[,<round
+  m>]]]` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`) fills the region's
+  list of footprints at frame 300 with `count` round prints (16384 at
+  most, what a region keeps) of this half length (2 m when not given, the
+  widest a moving prim presses), spread over the `round` m about the
+  avatar (12 when not given; 0: all at one place): what the footprints'
+  map costs to draw at a full list. With `every` the list is marked
+  changed on every frame, as while someone walks, and the map is drawn
+  again each frame: its worst case. With `AURORA_PROFILE=1` the `snow prints:` line of
+  each second gives the list, what was pressed and by what (feet, joins,
+  body parts, joints, moving prims), the prints that left it because a new
+  one took their place, then what the renderer draws: `drawn` prints, the
+  `texels` of their quads on the map, those `over_budget` and the map's
+  `redraws` that second; `g_weather_memory` is what they cost.
+  `AURORA_SNOW_PRINT_BUDGET=<texels>` sets the most texels the prints
+  drawn cover together for that launch (`0`: no bound, every print drawn
+  as before the bound): compare the same list with and without.
+  <!-- // aurora-local-patch: snow-print-bound-details -->
+  `AURORA_RAIN_DEBUG=1` colours the'''

@@ -1,0 +1,162 @@
+# The Follow window no longer grows wider by itself.
+#
+# What: the Follow window (upstream's, ui/follow.rs) is sized by its content:
+# each frame it lays its rows out in the room the frame before left, and it
+# only ever grows. Its distance row gave the slider "the room minus 80
+# points" and let egui put the value's box after it. That box is as wide as
+# its text and padding: with the interface font made larger (Preferences'
+# font scale), "20.0 m" and its padding and spacing take more than 80
+# points, the row came out wider than the room, the window grew to hold it,
+# the next frame's slider grew with the room, and so on: a few points wider
+# every frame, without end.
+#
+# How: the row is laid out from the right. The value's box comes first, at
+# the width its text needs; the slider then takes exactly what is left. The
+# row is as wide as the room whatever the font, so nothing feeds a larger
+# width back. The value is still shown and can still be dragged or typed;
+# no width is clamped. A test draws the window with a doubled font for 65
+# frames and checks that its width stays.
+#
+# And a window left wide comes back to its own width by itself. Once grown,
+# the width stayed: egui keeps a window's size in its saved memory, and a
+# window sized by its content is laid out in the room the frame before had,
+# so a row that fills the room keeps it as wide as it ever was (the owner's
+# window, 2026-12-08: no longer growing, still as wide as it was saved). The
+# window is now one of upstream's "automatic height" floaters (the Pay
+# window's kind, `Floater::auto_height`): its width is the one it is declared
+# with at every frame, its height its content's. Nothing saved is touched
+# or cleared: the saved width is simply no longer what lays the rows out. A
+# test fills the memory with a 700 point wide window under the same id, then
+# checks the Follow window is as wide as in a fresh memory.
+#
+# The window has one interface style. Needs no other patch. Apply or skip
+# the whole file.
+
+[[patch]]
+id = "follow-window-width"
+why = "the value first at its own width, the slider in what is left: the row never exceeds the room"
+paths = ["crates/aurora-viewer/src/ui/follow.rs"]
+op = "literal"
+find = """            ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(80.0);
+            let slider = ui.add(
+                egui::Slider::new(&mut settings.distance, FollowSettings::MIN_DISTANCE..=FollowSettings::MAX_DISTANCE)
+                    .step_by(0.1)
+                    .suffix(" m"),
+            );
+            actions.changed |= slider.changed();"""
+replace = """// aurora-local-patch: follow-window-width
+            // From the right: the value at the width its text needs, then
+            // the slider in exactly what is left. (The slider had the room
+            // minus 80 points and the value's box came after it: wider than
+            // 80 with a larger interface font, so the row exceeded the room
+            // and the window, sized by its content, grew every frame.)
+            let range = FollowSettings::MIN_DISTANCE..=FollowSettings::MAX_DISTANCE;
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let (slider, typed) = ui
+                .allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let value = ui.add(
+                        egui::DragValue::new(&mut settings.distance)
+                            .range(range.clone())
+                            .speed(0.1)
+                            .fixed_decimals(1)
+                            .suffix(" m"),
+                    );
+                    ui.spacing_mut().slider_width = ui.available_width().max(0.0);
+                    let slider = ui.add(egui::Slider::new(&mut settings.distance, range).step_by(0.1).show_value(false));
+                    (slider, value.changed())
+                })
+                .inner;
+            actions.changed |= slider.changed() || typed;"""
+
+[[patch]]
+id = "follow-window-width-own"
+why = "its declared width at every frame, whatever width the saved memory holds"
+paths = ["crates/aurora-viewer/src/ui/follow.rs"]
+op = "literal"
+find = """        .fixed()
+        .show(ctx, p, &mut self.open, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);"""
+replace = """// aurora-local-patch: follow-window-width-own
+        // (its own width at every frame, its height its content's: a width
+        // egui's saved memory holds from a window once grown no longer lays
+        // the rows out)
+        .auto_height()
+        .show(ctx, p, &mut self.open, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);"""
+
+[[patch]]
+id = "follow-window-width-test"
+why = "the window's width stays over many frames with a larger font"
+paths = ["crates/aurora-viewer/src/ui/follow.rs"]
+op = "literal"
+find = """    #[test]
+    fn closing_follow_controller_with_the_window_shortcut_stops_the_follow() {"""
+replace = """// aurora-local-patch: follow-window-width-test
+    #[test]
+    fn follow_controller_keeps_its_width_with_a_larger_font() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size *= 2.0;
+            }
+        });
+        let mut panel = FollowUi {
+            open: true,
+            ..Default::default()
+        };
+        let mut settings = FollowSettings {
+            distance: FollowSettings::MAX_DISTANCE,
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            frame(&ctx, &mut panel, &mut settings, Vec::new());
+        }
+        let early = panel.rects[2].width();
+        for _ in 0..60 {
+            frame(&ctx, &mut panel, &mut settings, Vec::new());
+        }
+        let late = panel.rects[2].width();
+        assert!((late - early).abs() < 0.5, "the window grew: {early} -> {late}");
+    }
+
+    /// A memory that holds the window much wider (it once grew, and egui
+    /// saved its size): the window comes back to its own width by itself.
+    #[test]
+    fn follow_controller_returns_to_its_own_width_from_a_wide_saved_one() {
+        let shown = |ctx: &egui::Context| {
+            let mut panel = FollowUi {
+                open: true,
+                ..Default::default()
+            };
+            let mut settings = FollowSettings::default();
+            for _ in 0..5 {
+                frame(ctx, &mut panel, &mut settings, Vec::new());
+            }
+            panel.rects[2].width()
+        };
+        let own = shown(&egui::Context::default());
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        for _ in 0..5 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut open = true;
+                    Floater::new("follow", "Follow", egui::pos2(40.0, 160.0), egui::vec2(340.0, 190.0))
+                        .fixed()
+                        .show(ui.ctx(), &palette, &mut open, |ui| {
+                            ui.allocate_space(egui::vec2(700.0, 20.0));
+                        });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let after = shown(&ctx);
+        assert!((after - own).abs() < 0.5, "the window kept the saved width: {after}, its own {own}");
+    }
+
+    #[test]
+    fn closing_follow_controller_with_the_window_shortcut_stops_the_follow() {"""

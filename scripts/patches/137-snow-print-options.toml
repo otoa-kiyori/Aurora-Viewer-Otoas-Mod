@@ -1,0 +1,505 @@
+# Aurora Weather: two settings for the snow footprints on this computer,
+# under "Footprints kept" in the Aurora Weather window: the size of their
+# map, and the size the prints are drawn at. Both cost less GPU time when
+# smaller; at their defaults (2048, 100 %) the picture is the one before.
+#
+# 1. Footprint map size: 512, 1024 or 2048 texels a side
+#    (WeatherSettings::snow_footprints_map, 2048 by default: upstream's
+#    SNOW_TRAIL_SIZE). The map is cleared, drawn again from the region's
+#    prints and copied each time it is drawn, so a smaller one costs a
+#    quarter (1024) or a sixteenth (512) of each, and takes 8 or 2 MB of
+#    video memory where it took 32; each print is coarser on it, as with a
+#    wider "Footprints kept". Changing it makes the map again (the
+#    renderer's own path for a map of another size: `trail_textures`, the
+#    trail started again) and the prints are drawn from the region's list,
+#    so none is lost. Everything that held the constant follows the map as
+#    it is: the corner's 32 texel snap (`SnowTrail::advance`, from the
+#    trail's `texels`, set each frame from the map as it is made), the test
+#    that turns the footprints off while the map is not made, the copy's
+#    extent (the map's own size, so it cannot read past it). The shaders
+#    held no size: they read the texture's (env.wgsl `snow_pressed`,
+#    `snow_pressed_smooth`; the test of snow_print_options.rs keeps it so).
+#
+# 2. Print size: 50 to 150 % (WeatherSettings::snow_print_size, 0.5 to 1.5,
+#    1 by default), a slider in steps of 5 %. It scales what is drawn of a
+#    print on the map, about its centre: its dent (`snow_trail_stamp`) and
+#    the snow pushed up round it (`snow_print_push`, with its 0.36 m reach
+#    `SNOW_PUSH_WIDE`) together, by reading both at the place of the print
+#    as it was pressed (env.wgsl `snow_print_place`), and the quad that holds
+#    them (`vs_snow_print`: its reach and its half width). A drag joining
+#    two of a foot's prints keeps the length of the move it joins: only
+#    its width and its round ends scale, so a dragged foot's trench stays
+#    in one piece. At 1 the shader reads the place itself and leaves the
+#    quad alone: the same picture, to the bit. The size reaches the shaders
+#    in a lane of its own in the frame uniform, `snow_print` (x; 0, as on a
+#    frame that never set it, reads as 1), right after the footprints' two
+#    (`snow_trail`, `snow_trail_step`: both full, as is `snow_far`):
+#    FrameU and common.wgsl's Frame get it at the same place, and
+#    snow_print_lane_tests.rs checks its offset and the frame's size
+#    against the shaders'.
+#
+# Nothing else is scaled: the prints the region keeps, when one is pressed
+# (feet, body parts, moving prims), how deep it is and how it fills in are
+# as they were. Under 100 % the prints of a limb swept through the snow, or
+# of a rolling prim, pressed as far apart as before, overlap less: their
+# furrow's edges are more scalloped.
+#
+# Settings: two keys of the weather settings, saved with them
+# (#[serde(default)]: an older file gets 2048 and 1.0; a value out of range
+# in a file is drawn as the nearest allowed, `map_texels`, `print_size`).
+# They are this computer's choices, like the footprints' distance: a weather
+# preset neither saves nor changes them (presets.rs `keep_own`). Nothing is
+# sent or stored anywhere else.
+#
+# Launch variables (docs/TESTING.md), for tests and captures:
+# AURORA_SNOW_TRAIL_MAP=512|1024|2048 and AURORA_SNOW_PRINT_SIZE=<0.5..1.5>,
+# read where the settings are (WeatherSettings::footprints_map, print_size)
+# until the window is used, like AURORA_SNOW_FOOTPRINTS_REACH, and never
+# written to the settings.
+#
+# Interface: the Aurora Weather window (its only style; the Legacy Viewer
+# has no such window): a row with the three sizes (`widgets::segmented`)
+# and a slider row like its neighbours (`slider_row`), greyed with the
+# Footprints switch. New text in English, French and Japanese
+# (ui-weather-footprints-map, ui-weather-print-size and their tips; no
+# regional English spelling differs).
+#
+# With the other patches of the footprints' pass (each optional: this
+# manifest applies and compiles without them, its two glue steps then
+# skipped):
+#  - 134 (snow-trail-copy-guard) asks whether the map has the size the pass
+#    copies, upstream's constant: the glue step
+#    snow-print-options-guard gives it the size the setting asks for, or
+#    the pass would never run at 512 or 1024.
+#  - 135 (snow-print-bound) counts the texels of the prints' quads on the
+#    map to bound the drawing: it already counts them on the map as it was
+#    made (its texels), and the glue step snow-print-options-budget gives
+#    it the print size, or its count would be that of prints at 100 %. Its
+#    budget is twice the map whatever the map's size, so the same prints
+#    are drawn at every size and a smaller map is cheaper by its texels.
+#
+# Tests: snow_print_options.rs (the sizes allowed and their clamps, the
+# shaders' lines, the place a scaled print is read at),
+# snow_print_lane_tests.rs (the frame's layout), weather/snow_print_options.rs
+# (defaults, an older file, a save and read back, values out of range, the
+# presets), ui/weather_print_rows.rs (the rows drawn in an egui frame);
+# with 135, snow_print_budget.rs counts the texels and the budget at each
+# map size and at print sizes 0.5, 1 and 1.5.
+# Apply or skip the whole file.
+
+# --- the renderer (aurora-render)
+
+[[patch]]
+id = "snow-print-options-render"
+why = "the sizes the map can have, the print size's range, and their tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/snow_print_options.rs"]
+source = "files/snow-print-options/snow_print_options.rs"
+
+[[patch]]
+id = "snow-print-options-render-mod"
+why = "its module (public: the viewer's settings and window read the sizes)"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "mod soft_shadows;"
+replace = """pub mod snow_print_options; // aurora-local-patch: snow-print-options-render-mod
+mod soft_shadows;"""
+
+[[patch]]
+id = "snow-print-options-look-field"
+why = "the two choices beside the map's width, for the renderer"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = "pub trail_extent: f32,"
+replace = """pub trail_extent: f32,
+    // aurora-local-patch: snow-print-options-look-field
+    /// How many texels a side their map has (512, 1024 or 2048), and how
+    /// large a print is drawn on it (0.5 to 1.5, 1 as it was pressed):
+    /// snow_print_options.rs.
+    pub trail_texels: u32,
+    pub print_size: f32,"""
+
+[[patch]]
+id = "snow-print-options-look-default"
+why = "upstream's map and prints by default"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = "trail_extent: 32.0,"
+replace = """trail_extent: 32.0,
+            // aurora-local-patch: snow-print-options-look-default
+            trail_texels: crate::snow_print_options::MAP_DEFAULT,
+            print_size: 1.0,"""
+
+[[patch]]
+id = "snow-print-options-frame-u"
+why = "the print size in the frame uniform (Rust side), right after the footprints' other two"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "snow_trail_step: [f32; 4],"
+replace = """snow_trail_step: [f32; 4],
+    // aurora-local-patch: snow-print-options-frame-u
+    /// The footprints' prints: x how large they are drawn (0.5 to 1.5; 0:
+    /// as they were pressed), yzw unused.
+    snow_print: [f32; 4],"""
+
+[[patch]]
+id = "snow-print-options-frame-wgsl"
+why = "the print size in the frame uniform (WGSL side, same place as in FrameU)"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "regex"
+pattern = '^    snow_trail_step: vec4<f32>, [^\n]*$'
+replace = '''\g<0>
+    snow_print: vec4<f32>,      // the footprints' prints: x how large they are drawn (0.5 to 1.5; 0: as pressed), yzw unused // aurora-local-patch: snow-print-options-frame-wgsl'''
+
+[[patch]]
+id = "snow-print-options-uniform"
+why = "the frame carries the print size"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "u.snow_trail_step = [f.rain_look.trail_centre[0], f.rain_look.trail_centre[1], reach, grid];"
+replace = """u.snow_trail_step = [f.rain_look.trail_centre[0], f.rain_look.trail_centre[1], reach, grid];
+        // aurora-local-patch: snow-print-options-uniform
+        u.snow_print = [crate::snow_print_options::print_size(f.rain_look.print_size), 0.0, 0.0, 0.0];"""
+
+[[patch]]
+id = "snow-print-options-lane-test"
+why = "the lane's offset and the frame's size against the shaders' Frame"
+op = "add_file"
+paths = ["crates/aurora-render/src/snow_print_lane_tests.rs"]
+source = "files/snow-print-options/snow_print_lane_tests.rs"
+
+[[patch]]
+id = "snow-print-options-lane-test-mod"
+why = "a child module of the renderer: it reads FrameU"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "/// How often the footprints' map is drawn again when nothing it is drawn"
+replace = """// aurora-local-patch: snow-print-options-lane-test-mod
+#[cfg(test)]
+#[path = "snow_print_lane_tests.rs"]
+mod snow_print_lane_tests;
+
+/// How often the footprints' map is drawn again when nothing it is drawn"""
+
+[[patch]]
+id = "snow-print-options-advance"
+why = "the texels of the map the trail follows (none until the first frame: upstream's)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "/// The footprints' instances: the buffer, the generation it holds,"
+replace = """// aurora-local-patch: snow-print-options-advance
+    /// The texels a side of the map as it is made (none before the first
+    /// frame: upstream's size), for the corner's snap.
+    texels: Option<u32>,
+    /// The footprints' instances: the buffer, the generation it holds,"""
+
+[[patch]]
+id = "snow-print-options-snap"
+why = "the map's corner snaps to 32 of its own texels, whatever its size"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let snap = extent / crate::water_effects::SNOW_TRAIL_SIZE as f32 * 32.0;"
+replace = """// aurora-local-patch: snow-print-options-snap
+        let texels = self.texels.unwrap_or(crate::water_effects::SNOW_TRAIL_SIZE).max(1);
+        let snap = extent / texels as f32 * 32.0;"""
+
+[[patch]]
+id = "snow-print-options-wanted"
+why = "the map is made the size the setting asks for"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let trail_texels = if trail_on { crate::water_effects::SNOW_TRAIL_SIZE } else { 1 };"
+replace = """// aurora-local-patch: snow-print-options-wanted
+            let trail_wanted = crate::snow_print_options::map_texels(f.rain_look.trail_texels);
+            let trail_texels = if trail_on { trail_wanted } else { 1 };"""
+
+[[patch]]
+id = "snow-print-options-on"
+why = "the footprints are on only while the map has the size asked for"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "trail_on &= self.water_effects.snow_trail_size == crate::water_effects::SNOW_TRAIL_SIZE;"
+replace = """// aurora-local-patch: snow-print-options-on
+        trail_on &= self.water_effects.snow_trail_size == crate::snow_print_options::map_texels(f.rain_look.trail_texels);"""
+
+[[patch]]
+id = "snow-print-options-advance-call"
+why = "the texels the map has now, for its snap"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let trail_extent = f.rain_look.trail_extent.clamp(16.0, 128.0);"
+replace = """let trail_extent = f.rain_look.trail_extent.clamp(16.0, 128.0);
+        // aurora-local-patch: snow-print-options-advance-call
+        self.snow_trail.texels = Some(self.water_effects.snow_trail_size);"""
+
+[[patch]]
+id = "snow-print-options-copy"
+why = "the copy takes the map's own size: it cannot read past it"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """width: crate::water_effects::SNOW_TRAIL_SIZE,
+                height: crate::water_effects::SNOW_TRAIL_SIZE,"""
+replace = """// aurora-local-patch: snow-print-options-copy
+                width: self.water_effects.snow_trail_size,
+                height: self.water_effects.snow_trail_size,"""
+
+[[patch]]
+id = "snow-print-options-guard"
+why = "patch 134's question is asked for the size the setting asks for, not upstream's constant"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+glue_for = "snow-trail-copy-guard-pass"
+find = "let trail_made = crate::snow_map_guard::map_made(self.water_effects.snow_trail_size, crate::water_effects::SNOW_TRAIL_SIZE);"
+replace = """// aurora-local-patch: snow-print-options-guard
+        let trail_wanted = crate::snow_print_options::map_texels(f.rain_look.trail_texels);
+        let trail_made = crate::snow_map_guard::map_made(self.water_effects.snow_trail_size, trail_wanted);"""
+
+[[patch]]
+id = "snow-print-options-budget"
+why = "patch 135's texel count takes the size the prints are drawn at"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+glue_for = "snow-print-bound-stale"
+find = "let map = crate::snow_print_budget::Map::new(&self.snow_trail.uniform, self.water_effects.snow_trail_size);"
+replace = """let map = crate::snow_print_budget::Map::new(&self.snow_trail.uniform, self.water_effects.snow_trail_size);
+            // aurora-local-patch: snow-print-options-budget
+            let print_size = crate::snow_print_options::print_size(f.rain_look.print_size);
+            let map = crate::snow_print_budget::Map { print_size, ..map };"""
+
+# --- the shaders (env.wgsl)
+
+[[patch]]
+id = "snow-print-options-shader-at"
+why = "the print size, and the place of a print as it was pressed that a place of the map reads"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = "// The region's footprints drawn into the map around my avatar, each its"
+replace = """// aurora-local-patch: snow-print-options-shader-at
+// How large a print is drawn on the footprints' map (frame.snow_print.x,
+// 0.5 to 1.5; 1, or none given: as it was pressed).
+fn snow_print_size() -> f32 {
+    return select(1.0, frame.snow_print.x, frame.snow_print.x > 0.0);
+}
+
+// Where `xy` reads a print drawn `size` times as large: the place of the
+// print as it was pressed, so that its dent and the snow pushed up round
+// it scale together. A sole or an oval scales about its centre. A drag
+// (`oval` < 0) keeps the length of the move it joins: along it a place
+// reads itself, and only what lies across it and past its ends scales, so
+// a dragged foot's trench stays in one piece.
+fn snow_print_place(xy: vec2<f32>, stamp: vec4<f32>, oval: f32, size: f32) -> vec2<f32> {
+    if (size == 1.0) { return xy; }
+    let d = xy - stamp.xy;
+    if (oval >= 0.0) { return stamp.xy + d / size; }
+    let along = vec2<f32>(cos(stamp.z), sin(stamp.z));
+    let side = vec2<f32>(-along.y, along.x);
+    let half_wide = max(stamp.w * -oval, 0.03);
+    let straight = max(stamp.w - half_wide, 0.0);
+    let u = dot(d, along);
+    let on = clamp(u, -straight, straight);
+    return stamp.xy + along * (on + (u - on) / size) + side * (dot(d, side) / size);
+}
+
+// The region's footprints drawn into the map around my avatar, each its"""
+
+[[patch]]
+id = "snow-print-options-shader-quad"
+why = "the quad holds the print at the size it is drawn"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = "let xy = a.xy + along * c.x * reach + side * c.y * half_wide;"
+replace = """// aurora-local-patch: snow-print-options-shader-quad
+    // (the print drawn larger or smaller, `snow_print_place`: a drag keeps
+    // the length of its move)
+    let print_size = snow_print_size();
+    if (print_size != 1.0) {
+        let straight = select(0.0, max(a.w - max(a.w * -b.w, 0.03), 0.0), b.w < 0.0);
+        reach = straight + (reach - straight) * print_size;
+        half_wide *= print_size;
+    }
+    let xy = a.xy + along * c.x * reach + side * c.y * half_wide;"""
+
+[[patch]]
+id = "snow-print-options-shader-stamp"
+why = "the dent and the pushed snow are read at the place of the print as it was pressed"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = """var d = snow_trail_stamp(in.world, in.stamp, in.oval) * in.depth;
+    var pushed = snow_print_push(in.world, in.stamp, in.oval) * in.depth;"""
+replace = """// aurora-local-patch: snow-print-options-shader-stamp
+    let at = snow_print_place(in.world, in.stamp, in.oval, snow_print_size());
+    var d = snow_trail_stamp(at, in.stamp, in.oval) * in.depth;
+    var pushed = snow_print_push(at, in.stamp, in.oval) * in.depth;"""
+
+# --- the settings (aurora-viewer weather)
+
+[[patch]]
+id = "snow-print-options-field"
+why = "the two settings beside the footprints' distance"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = "pub snow_footprints_reach: f32,"
+replace = """pub snow_footprints_reach: f32,
+    // aurora-local-patch: snow-print-options-field
+    /// How many texels a side the footprints' map has: 512, 1024 or 2048
+    /// (upstream's; a smaller map costs less GPU time, each print coarser).
+    pub snow_footprints_map: u32,
+    /// How large a print is drawn in the snow, 0.5 to 1.5: 1 as it was
+    /// pressed (smaller prints cost less GPU time).
+    pub snow_print_size: f32,"""
+
+[[patch]]
+id = "snow-print-options-default"
+why = "upstream's map and prints by default"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = "snow_footprints_reach: 32.0,"
+replace = """snow_footprints_reach: 32.0,
+            // aurora-local-patch: snow-print-options-default
+            snow_footprints_map: aurora_render::snow_print_options::MAP_DEFAULT,
+            snow_print_size: 1.0,"""
+
+[[patch]]
+id = "snow-print-options-look"
+why = "the two settings go to the renderer with the map's width"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+fn = "rain_look"
+op = "literal"
+find = "trail_extent: self.footprints_reach(),"
+replace = """trail_extent: self.footprints_reach(),
+            // aurora-local-patch: snow-print-options-look
+            trail_texels: self.footprints_map(),
+            print_size: self.print_size(),"""
+
+[[patch]]
+id = "snow-print-options-settings"
+why = "the settings as the renderer takes them, their launch variables, and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/weather/snow_print_options.rs"]
+source = "files/snow-print-options/weather_snow_print_options.rs"
+
+[[patch]]
+id = "snow-print-options-settings-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = "pub mod tint;"
+replace = """mod snow_print_options; // aurora-local-patch: snow-print-options-settings-mod
+pub mod tint;"""
+
+[[patch]]
+id = "snow-print-options-preset"
+why = "this computer's choices: a preset neither saves nor changes them"
+paths = ["crates/aurora-viewer/src/weather/presets.rs"]
+op = "literal"
+find = "self.snow_footprints_reach = own.snow_footprints_reach;"
+replace = """self.snow_footprints_reach = own.snow_footprints_reach;
+        // aurora-local-patch: snow-print-options-preset
+        self.snow_footprints_map = own.snow_footprints_map;
+        self.snow_print_size = own.snow_print_size;"""
+
+# --- the Aurora Weather window (ui/weather_window.rs)
+
+[[patch]]
+id = "snow-print-options-rows-file"
+why = "the two rows, and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/weather_print_rows.rs"]
+source = "files/snow-print-options/weather_print_rows.rs"
+
+[[patch]]
+id = "snow-print-options-rows-mod"
+why = "a child module of the window: it uses the window's own rows"
+paths = ["crates/aurora-viewer/src/ui/weather_window.rs"]
+op = "literal"
+find = "/// A setting with a switch on its right, its icon before its label."
+replace = """// aurora-local-patch: snow-print-options-rows-mod
+/// The footprints' map size and print size, under "Footprints kept".
+#[path = "weather_print_rows.rs"]
+mod print_rows;
+
+/// A setting with a switch on its right, its icon before its label."""
+
+[[patch]]
+id = "snow-print-options-rows"
+why = "the two rows under Footprints kept, greyed with the Footprints switch like it"
+paths = ["crates/aurora-viewer/src/ui/weather_window.rs"]
+op = "literal"
+find = """egui::Slider::new(&mut w.snow_footprints_reach, 32.0..=64.0).step_by(8.0),
+                );"""
+replace = """egui::Slider::new(&mut w.snow_footprints_reach, 32.0..=64.0).step_by(8.0),
+                );
+                // aurora-local-patch: snow-print-options-rows
+                print_rows::rows(ui, p, w);"""
+
+# --- the text (aurora-i18n: English, French, Japanese)
+
+[[patch]]
+id = "snow-print-options-text-en"
+why = "the two rows' labels and help (English)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-weather-footprints-reach-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: snow-print-options-text-en
+ui-weather-footprints-map = Footprint map size
+ui-weather-footprints-map-tip = How many pixels a side the map of the footprints has. A smaller map costs less GPU time and memory, each print a little less sharp
+ui-weather-print-size = Print size
+ui-weather-print-size-tip = How large each print is drawn in the snow; 100 % is as it was pressed. Smaller prints cost less GPU time'''
+
+[[patch]]
+id = "snow-print-options-text-fr"
+why = "the two rows' labels and help (French)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-weather-footprints-reach-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: snow-print-options-text-fr
+ui-weather-footprints-map = Taille de la carte des traces
+ui-weather-footprints-map-tip = Le nombre de pixels de côté de la carte des traces de pas. Plus petite, elle coûte moins de temps GPU et de mémoire, chaque trace un peu moins nette
+ui-weather-print-size = Taille des traces
+ui-weather-print-size-tip = La taille à laquelle chaque trace est dessinée dans la neige ; 100 % est sa taille d'origine. Des traces plus petites coûtent moins de temps GPU'''
+
+[[patch]]
+id = "snow-print-options-text-ja"
+why = "the two rows' labels and help (Japanese)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-weather-footprints-reach-tip = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: snow-print-options-text-ja
+ui-weather-footprints-map = 足跡マップのサイズ
+ui-weather-footprints-map-tip = 足跡マップの一辺のピクセル数。小さいほどＧＰＵの負荷とメモリが減りますが、一つひとつの足跡は少しぼやけます
+ui-weather-print-size = 足跡の大きさ
+ui-weather-print-size-tip = 雪に描く足跡の大きさ。１００％が踏んだままの大きさです。小さいほどＧＰＵの負荷が減ります'''
+
+# --- the launch variables (docs/TESTING.md)
+
+[[patch]]
+id = "snow-print-options-doc"
+why = "the two launch variables in the weather table"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "| `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |"
+replace = '''| `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
+| `AURORA_SNOW_TRAIL_MAP=512\|1024\|2048` | The footprints' map size (texels a side) until the Aurora Weather window is used <!-- // aurora-local-patch: snow-print-options-doc --> |
+| `AURORA_SNOW_PRINT_SIZE=<0.5..1.5>` | The size the footprints are drawn at (1: as pressed) until the Aurora Weather window is used |'''
+
+[[patch]]
+id = "snow-print-options-details"
+why = "the two launch variables in the details"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "`AURORA_DEMO_FALLING_OFF=<frame>` presses the same trail, then turns"
+replace = '''`AURORA_SNOW_TRAIL_MAP=512|1024|2048` and
+  `AURORA_SNOW_PRINT_SIZE=<0.5..1.5>` set, for that launch and until the
+  Aurora Weather window is used (never the settings), the two settings
+  under "Footprints kept": how many texels a side the footprints' map has
+  (another value: the nearest of the three) and how large the prints are
+  drawn on it (1: as they were pressed; clamped to its range). With the
+  trail of `AURORA_DEMO_FOOTPRINTS_OFF=<a frame after the capture>`, seen
+  from above, capture it at each: the prints must be whole at every size,
+  coarser on a smaller map, and at 2048 and 1 the picture is the one
+  without the variables.
+  <!-- // aurora-local-patch: snow-print-options-details -->
+  `AURORA_DEMO_FALLING_OFF=<frame>` presses the same trail, then turns'''

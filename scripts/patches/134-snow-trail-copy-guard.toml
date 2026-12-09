@@ -1,0 +1,56 @@
+# Aurora Weather: the snow footprints' pass no longer copies from a map
+# that was made again, one texel a side, in the same frame.
+#
+# What: the footprints' pass (renderer.rs, "snow footprints") draws the
+# region's prints into the map's target and copies SNOW_TRAIL_SIZE (2048)
+# texels a side from it. The renderer sizes the map early in the frame,
+# then WaterGpu::prepare, later in the same frame, makes the whole of the
+# water effects again when the ripple field's resolution changes (the first
+# frame in world with enhanced water, the water effects turned on or off,
+# the scene paused and resumed, the Avatar Studio, a logout). What it makes
+# has one-texel maps until the next frame sizes them, and the pass still
+# copied 2048 texels: wgpu refused the copy ("Copy of X 0..2048 would end
+# up overrunning the bounds of the Source texture of X size 1") and the
+# frame's single submit with it.
+#
+# Since: upstream 3a290ef11 (#6012), which made WaterGpu::new's footprint
+# maps one texel a side (they were their full size before, so the rebuild
+# was harmless). Deep snow's maps already ask (`base_made`); the
+# footprints' did not.
+#
+# How (files/snow-trail-copy-guard/snow_map_guard.rs, unit-tested): the
+# pass and its copy run only while the map really has its size, asked
+# before the redraw is taken (`SnowTrail::redraw`), so that a frame left
+# out does not count as drawn. The next frame sizes the map and starts the
+# trail again, as it did before; for that one frame the ground shows no
+# print, where the whole frame was lost.
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "snow-trail-copy-guard-module"
+why = "the question, and its tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/snow_map_guard.rs"]
+source = "files/snow-trail-copy-guard/snow_map_guard.rs"
+
+[[patch]]
+id = "snow-trail-copy-guard-mod"
+why = "its module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "mod soft_shadows;"
+replace = """mod snow_map_guard; // aurora-local-patch: snow-trail-copy-guard-mod
+mod soft_shadows;"""
+
+[[patch]]
+id = "snow-trail-copy-guard-pass"
+why = "no pass and no copy while the map is not its size, asked before the redraw is taken"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "if self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {"
+replace = """// aurora-local-patch: snow-trail-copy-guard-pass
+        // (only while the map has its size: `WaterGpu::prepare` may have made
+        // it again this frame, one texel a side, snow_map_guard.rs)
+        let trail_made = crate::snow_map_guard::map_made(self.water_effects.snow_trail_size, crate::water_effects::SNOW_TRAIL_SIZE);
+        if trail_made && self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {"""

@@ -1,0 +1,243 @@
+# Profile: the weather memories' GPU time in parts.
+#
+# What: `perf summary` (AURORA_PROFILE=1) gives the weather memories one
+# time, `g_weather_memory`, for four pieces of work that cost very
+# differently and are drawn at different moments: the wetness and snow
+# memory (every frame), the footprints' map (when its prints changed, else
+# twice a second), deep snow's base map (once a second) and deep snow's grid
+# (every frame). A slow frame could not be told from the summary alone.
+# Three timestamps inside the range split it: `g_wm_wet`, `g_wm_prints`,
+# `g_wm_base`, `g_wm_grid`, printed right after `g_debris`. Their sum is
+# `g_weather_memory`. Nothing is drawn differently and the performance
+# monitor's rows are unchanged.
+#
+# How: three marks more in the frame's timestamp set (47 to 49), written
+# every frame inside the range of `MARK_WEATHER_MEMORY_BEGIN` to
+# `MARK_WEATHER_MEMORY_END`, which every element's range still covers
+# whole (upstream's own test of the marks' order has them added).
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "weather-memory-parts-count"
+why = "three timestamps more in the frame's set"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "const GPU_MARKS: u32 = 45;"
+replace = """// aurora-local-patch: weather-memory-parts-count
+const GPU_MARKS: u32 = 48;"""
+
+[[patch]]
+id = "weather-memory-parts-marks"
+why = "the three marks and the four ranges they make"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """/// Before the far terrain, the last of scene pass A (far_terrain.rs).
+const MARK_FAR_BEGIN: u32 = 46;"""
+replace = """/// Before the far terrain, the last of scene pass A (far_terrain.rs).
+const MARK_FAR_BEGIN: u32 = 46;
+// aurora-local-patch: weather-memory-parts-marks
+/// Inside the weather memories, written every frame: after the wetness and
+/// snow memory, after the footprints' map, after deep snow's base map (the
+/// rest, up to `MARK_WEATHER_MEMORY_END`, is deep snow's grid).
+const MARK_WM_WET_END: u32 = 47;
+const MARK_WM_PRINTS_END: u32 = 48;
+const MARK_WM_BASE_END: u32 = 49;
+/// The weather memories in parts (`RenderStats::gpu_weather_memory`): the
+/// wetness and snow memory, the footprints' map, deep snow's base map, deep
+/// snow's grid.
+const GPU_WEATHER_MEMORY_PARTS: [(u32, u32); 4] = [
+    (MARK_WEATHER_MEMORY_BEGIN, MARK_WM_WET_END),
+    (MARK_WM_WET_END, MARK_WM_PRINTS_END),
+    (MARK_WM_PRINTS_END, MARK_WM_BASE_END),
+    (MARK_WM_BASE_END, MARK_WEATHER_MEMORY_END),
+];"""
+
+[[patch]]
+id = "weather-memory-parts-last"
+why = "the last times read back, beside the weather's"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """    /// Last times of the weather (ms), in [`GPU_WEATHER_PARTS`] order.
+    last_weather: Option<[f32; 6]>,"""
+replace = """/// Last times of the weather (ms), in [`GPU_WEATHER_PARTS`] order.
+    last_weather: Option<[f32; 6]>,
+    // aurora-local-patch: weather-memory-parts-last
+    /// Last times of the weather memories (ms), in
+    /// [`GPU_WEATHER_MEMORY_PARTS`] order.
+    last_weather_memory: Option<[f32; 4]>,"""
+
+[[patch]]
+id = "weather-memory-parts-none"
+why = "none before the first readback"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "            last_weather: None,"
+replace = """last_weather: None,
+            last_weather_memory: None, // aurora-local-patch: weather-memory-parts-none"""
+
+[[patch]]
+id = "weather-memory-parts-read"
+why = "read with the weather's times"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "                            self.last_weather = Some(GPU_WEATHER_PARTS.map(|(a, b)| ms(a, b)));"
+replace = """self.last_weather = Some(GPU_WEATHER_PARTS.map(|(a, b)| ms(a, b)));
+                            // aurora-local-patch: weather-memory-parts-read
+                            self.last_weather_memory = Some(GPU_WEATHER_MEMORY_PARTS.map(|(a, b)| ms(a, b)));"""
+
+[[patch]]
+id = "weather-memory-parts-wet"
+why = "the mark after the wetness and snow memory"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
+        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);"""
+replace = """// aurora-local-patch: weather-memory-parts-wet
+        mark(&mut encoder, MARK_WM_WET_END);
+        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
+        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);"""
+
+[[patch]]
+id = "weather-memory-parts-prints"
+why = "the mark after the footprints' map"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """        // what deep snow lies on, from the shelter map
+        // (again only when that was drawn again, or my avatar walked on)"""
+replace = """// aurora-local-patch: weather-memory-parts-prints
+        mark(&mut encoder, MARK_WM_PRINTS_END);
+        // what deep snow lies on, from the shelter map
+        // (again only when that was drawn again, or my avatar walked on)"""
+
+[[patch]]
+id = "weather-memory-parts-base"
+why = "the mark after deep snow's base map"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """        // deep snow's grid points, for its draw below (`fs_snow_points`)
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)"""
+replace = """// aurora-local-patch: weather-memory-parts-base
+        mark(&mut encoder, MARK_WM_BASE_END);
+        // deep snow's grid points, for its draw below (`fs_snow_points`)
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)"""
+
+[[patch]]
+id = "weather-memory-parts-stats"
+why = "handed on with the frame's statistics"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "        stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);"
+replace = """stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
+        // aurora-local-patch: weather-memory-parts-stats
+        stats.gpu_weather_memory = self.timer.as_ref().and_then(|t| t.last_weather_memory);"""
+
+[[patch]]
+id = "weather-memory-parts-order"
+why = "upstream's test of the marks' order: the three, where they are written"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """        MARK_WEATHER_MEMORY_BEGIN,
+        MARK_WEATHER_MEMORY_END,
+        MARK_COPY_END,"""
+replace = """MARK_WEATHER_MEMORY_BEGIN,
+        // aurora-local-patch: weather-memory-parts-order
+        MARK_WM_WET_END,
+        MARK_WM_PRINTS_END,
+        MARK_WM_BASE_END,
+        MARK_WEATHER_MEMORY_END,
+        MARK_COPY_END,"""
+
+[[patch]]
+id = "weather-memory-parts-field"
+why = "the statistics' field"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = "    pub gpu_weather: Option<[f32; 6]>,"
+replace = """pub gpu_weather: Option<[f32; 6]>,
+    // aurora-local-patch: weather-memory-parts-field
+    /// GPU time of the weather memories in parts (ms): the wetness and snow
+    /// memory, the footprints' map, deep snow's base map, deep snow's grid.
+    /// Their sum is the second of `gpu_weather`.
+    pub gpu_weather_memory: Option<[f32; 4]>,"""
+
+[[patch]]
+id = "weather-memory-parts-thread"
+why = "kept over the frames the render thread reports"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "literal"
+find = "                gpu_weather: self.last_stats.gpu_weather,"
+replace = """gpu_weather: self.last_stats.gpu_weather,
+                // aurora-local-patch: weather-memory-parts-thread
+                gpu_weather_memory: self.last_stats.gpu_weather_memory,"""
+
+[[patch]]
+id = "weather-memory-parts-sum"
+why = "the profile's sums over a second"
+paths = ["crates/aurora-viewer/src/frame_profile.rs"]
+op = "literal"
+find = """    /// g_weather in parts: shelter map, memories, wet ground, drops.
+    gpu_weather: [f32; 6],"""
+replace = """/// g_weather in parts: shelter map, memories, wet ground, drops.
+    gpu_weather: [f32; 6],
+    // aurora-local-patch: weather-memory-parts-sum
+    /// g_weather_memory in parts: wetness memory, footprints' map, deep
+    /// snow's base map, deep snow's grid.
+    gpu_weather_memory: [f32; 4],"""
+
+[[patch]]
+id = "weather-memory-parts-add"
+why = "added frame by frame"
+paths = ["crates/aurora-viewer/src/frame_profile.rs"]
+op = "literal"
+find = """        if let Some(w) = render.gpu_weather {
+            add(&mut p.gpu_weather, &w);
+        }"""
+replace = """if let Some(w) = render.gpu_weather {
+            add(&mut p.gpu_weather, &w);
+        }
+        // aurora-local-patch: weather-memory-parts-add
+        if let Some(w) = render.gpu_weather_memory {
+            add(&mut p.gpu_weather_memory, &w);
+        }"""
+
+[[patch]]
+id = "weather-memory-parts-line"
+why = "printed after the weather's parts"
+paths = ["crates/aurora-viewer/src/frame_profile.rs"]
+op = "literal"
+find = """    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris"]
+        .iter()
+        .zip(p.gpu_weather)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }"""
+replace = """for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris"]
+        .iter()
+        .zip(p.gpu_weather)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    // aurora-local-patch: weather-memory-parts-line
+    // g_weather_memory in parts
+    for (key, ms) in ["wet", "prints", "base", "grid"].iter().zip(p.gpu_weather_memory) {
+        let _ = write!(out, " g_wm_{key}={:.3}", ms / gpu_n);
+    }"""
+
+[[patch]]
+id = "weather-memory-parts-doc"
+why = "the testing guide names the four values"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """    included), and the drops or flakes with their splashes and the distant
+    layers;
+  - `g_bloom`: the bloom levels alone"""
+replace = """included), and the drops or flakes with their splashes and the distant
+    layers;
+  - `g_wm_wet`, `g_wm_prints`, `g_wm_base`, `g_wm_grid`: what
+    `g_weather_memory` is made of (local patch set): the wetness and snow
+    memory (every frame), the footprints' map (when its prints changed,
+    else twice a second), deep snow's base map (once a second), and deep
+    snow's grid points and cells (every frame)
+    <!-- // aurora-local-patch: weather-memory-parts-doc -->;
+  - `g_bloom`: the bloom levels alone"""

@@ -1,0 +1,96 @@
+# Performance monitor: Aurora Weather's GPU time has its own row, and
+# "Post-processing and effects" shows the post-processing again.
+#
+# What: in the Subsystems table, "Rendering" unfolds into its sub-parts,
+# each with the GPU time of the renderer's elements counted under it. The
+# times come one for each `GpuElement` (eight), and the table walked them
+# beside a list of seven parts. The seventh element is the weather, the
+# eighth the post-processing: the weather's time was shown under
+# "Post-processing and effects", and the post-processing's own (glow, TAA,
+# tone mapping, SMAA) was shown nowhere. A weather pass that cost the frame
+# read as post-processing, whose switches changed nothing.
+#
+# Since: upstream 86f269d95 (#2410), which added the Weather element before
+# Post; the list of seven parts dates from b2a1c3d8d (#693).
+#
+# How (files/monitor-weather-row/gpu_rows.rs, unit-tested): each element
+# names its part in one exhaustive match, so an element that is added has
+# to name one for the viewer to compile; the weather has a row of its own,
+# "Weather" (the catalogue's existing `ui-perf-weather`, which the
+# performance panel already uses for the same element: no new text),
+# between the transparent objects' and the post-processing's, the order of
+# the frame.
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "monitor-weather-row-rows"
+why = "the part each GPU element is counted under, and its tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/monitor/gpu_rows.rs"]
+source = "files/monitor-weather-row/gpu_rows.rs"
+
+[[patch]]
+id = "monitor-weather-row-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/ui/monitor/mod.rs"]
+op = "literal"
+find = """pub(crate) mod fmt;
+mod memory;"""
+replace = """pub(crate) mod fmt;
+mod gpu_rows; // aurora-local-patch: monitor-weather-row-mod
+mod memory;"""
+
+[[patch]]
+id = "monitor-weather-row-id"
+why = "the weather's row, a sub-part of rendering"
+paths = ["crates/aurora-viewer/src/ui/monitor/model.rs"]
+op = "literal"
+find = """    RenderBlend < Render,
+    RenderPost < Render,"""
+replace = """    RenderBlend < Render,
+    // aurora-local-patch: monitor-weather-row-id
+    RenderWeather < Render,
+    RenderPost < Render,"""
+
+[[patch]]
+id = "monitor-weather-row-gpu"
+why = "each element's time under the part it names, not the seventh under the list's seventh"
+paths = ["crates/aurora-viewer/src/ui/monitor/model.rs"]
+op = "literal"
+fn = "attribute"
+find = """let rows = [
+            RowId::RenderShadows,
+            RowId::RenderPost,
+            RowId::RenderTerrain,
+            RowId::RenderObjects,
+            RowId::RenderWater,
+            RowId::RenderBlend,
+            RowId::RenderPost,
+        ];
+        for (row, ms) in rows.iter().zip(g) {
+            u[row.index()].add(Column::Gpu, f64::from(ms));
+        }"""
+replace = """// aurora-local-patch: monitor-weather-row-gpu
+        for (element, ms) in aurora_render::GpuElement::ALL.iter().zip(g) {
+            u[super::gpu_rows::row(*element).index()].add(Column::Gpu, f64::from(ms));
+        }"""
+
+[[patch]]
+id = "monitor-weather-row-count"
+why = "upstream's own test counts the sub-parts of rendering: one more"
+paths = ["crates/aurora-viewer/src/ui/monitor/model.rs"]
+op = "literal"
+find = "assert_eq!(RowId::Render.kids().count(), 7);"
+replace = """// aurora-local-patch: monitor-weather-row-count
+        assert_eq!(RowId::Render.kids().count(), 8);"""
+
+[[patch]]
+id = "monitor-weather-row-name"
+why = "its name: the performance panel's for the same element"
+paths = ["crates/aurora-viewer/src/ui/monitor/subsystems.rs"]
+op = "literal"
+fn = "row_name"
+find = """RowId::RenderPost => tr!("monitor-row-post"),"""
+replace = """RowId::RenderWeather => tr!("ui-perf-weather"), // aurora-local-patch: monitor-weather-row-name
+        RowId::RenderPost => tr!("monitor-row-post"),"""
