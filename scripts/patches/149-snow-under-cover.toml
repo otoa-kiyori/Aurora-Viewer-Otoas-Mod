@@ -1,0 +1,674 @@
+# Snow under cover: the snow the wind carries under a roof whitens the ground.
+#
+# The rain's cover map looks straight down, so nothing under a roof ever takes
+# snow. This adds a second view of the same square, sheared along the way a
+# flake falls in the wind, into a depth map of its own (the same size and
+# metres per texel as the cover map: 2048 a side and 16 MB with 4096 shadows,
+# 1024 and 4 MB with 2048; made the first time it is needed). It is drawn at
+# most once a second with the cover map's own casters, only while snow falls
+# or lies and the wind slants it. Where a surface is the first one a slanted
+# fall meets, the flat lying snow is painted there, as deep as in the open:
+# it whitens and melts at the open snow's pace. No raised pile under cover;
+# the wet look, puddles, footprints and the piles in the open are unchanged.
+# In calm air, or with no snow, the picture is as without the patch.
+#
+# Casters upwind past the square's edge are missed, at its rim.
+#
+# Also (the `-taper-` steps, which stand on their own): where deep snow's
+# pile ends it slopes down to the ground instead of standing as a wall.
+
+[[patch]]
+id = "snow-lee-file"
+why = "the sheared view: its matrix, its pace and its texture, with their tests"
+paths = ["crates/aurora-render/src/snow_lee.rs"]
+op = "add_file"
+source = "files/snow-lee/snow_lee.rs"
+
+[[patch]]
+id = "snow-lee-mod"
+why = "declare the module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = '''
+mod cutout;'''
+replace = '''mod cutout;
+// aurora-local-patch: snow-lee-mod
+mod snow_lee;'''
+
+[[patch]]
+id = "snow-lee-field"
+why = "the renderer keeps the view"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+    shelter_slot: usize,'''
+replace = '''shelter_slot: usize,
+    // aurora-local-patch: snow-lee-field
+    snow_lee: crate::snow_lee::Lee,'''
+
+[[patch]]
+id = "snow-lee-init"
+why = "nothing drawn at the start"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+            shelter_slot: 2,'''
+replace = '''shelter_slot: 2,
+            // aurora-local-patch: snow-lee-init
+            snow_lee: Default::default(),'''
+
+[[patch]]
+id = "snow-lee-binding"
+why = "the frame group reads the map"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+            // rain prototype: the wetness memory
+            wgpu::BindGroupLayoutEntry {
+                binding: 27,'''
+replace = '''// aurora-local-patch: snow-lee-binding
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::snow_lee::BINDING,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // rain prototype: the wetness memory
+            wgpu::BindGroupLayoutEntry {
+                binding: 27,'''
+
+[[patch]]
+id = "snow-lee-param"
+why = "the groups take the map (none: not made yet)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        water_effects: &crate::water_effects::WaterGpu,'''
+replace = '''water_effects: &crate::water_effects::WaterGpu,
+        // aurora-local-patch: snow-lee-param
+        snow_lee: Option<&wgpu::TextureView>,'''
+
+[[patch]]
+id = "snow-lee-entry"
+why = "the map in the frame groups"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+                    wgpu::BindGroupEntry {
+                        binding: 27,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.rain_wet_view),
+                    },'''
+replace = '''wgpu::BindGroupEntry {
+                        binding: 27,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.rain_wet_view),
+                    },
+                    // aurora-local-patch: snow-lee-entry
+                    wgpu::BindGroupEntry {
+                        binding: crate::snow_lee::BINDING,
+                        resource: wgpu::BindingResource::TextureView(snow_lee.unwrap_or(&dummies.depth)),
+                    },'''
+
+[[patch]]
+id = "snow-lee-groups-init"
+why = "no map at the start"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+            &probes,
+            &water_effects,'''
+replace = '''&probes,
+            &water_effects,
+            None, // aurora-local-patch: snow-lee-groups-init'''
+
+[[patch]]
+id = "snow-lee-groups-remake"
+why = "remade groups keep the map"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+            &self.targets,
+            &self.probes,
+            &self.water_effects,'''
+replace = '''&self.targets,
+            &self.probes,
+            &self.water_effects,
+            // aurora-local-patch: snow-lee-groups-remake
+            self.snow_lee.target.as_ref().map(|t| &t.view),'''
+
+[[patch]]
+id = "snow-lee-groups-frame"
+why = "the frame's own groups keep it too"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+                &self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,'''
+replace = '''&self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,
+                // aurora-local-patch: snow-lee-groups-frame
+                self.snow_lee.target.as_ref().map(|t| &t.view),'''
+
+[[patch]]
+id = "snow-lee-frame-field"
+why = "the drawn view reaches the shaders"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+    /// Snow footprints' map: its corner (xy), size (z, 0: none), w how many'''
+replace = '''// aurora-local-patch: snow-lee-frame-field
+    /// Snow under cover: the view-projection of its depth map (zero: none).
+    snow_lee_vp: [[f32; 4]; 4],
+    /// Snow footprints' map: its corner (xy), size (z, 0: none), w how many'''
+
+[[patch]]
+id = "snow-lee-frame-wgsl"
+why = "the shader's side of the same field"
+paths = ["crates/aurora-render/src/shaders/common.wgsl"]
+op = "literal"
+find = '''
+    snow_trail: vec4<f32>,      // footprints:'''
+replace = '''// aurora-local-patch: snow-lee-frame-wgsl
+    snow_lee_vp: mat4x4<f32>,   // snow under cover: the view of its depth map (zero: none)
+    snow_trail: vec4<f32>,      // footprints:'''
+
+[[patch]]
+id = "snow-lee-frame-set"
+why = "the matrix the map was drawn with"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        u.snow_trail = self.snow_trail.uniform;'''
+replace = '''// aurora-local-patch: snow-lee-frame-set
+        u.snow_lee_vp = self.snow_lee.uniform();
+        u.snow_trail = self.snow_trail.uniform;'''
+
+[[patch]]
+id = "snow-lee-plan"
+why = "decide the draw, and make the map the first time"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        // footprints while snow lies and they are wanted'''
+replace = '''// aurora-local-patch: snow-lee-plan
+        // snow under cover (snow_lee.rs): only while snow falls or lies and
+        // the cover map is drawn; not for blowing sand
+        let lee = !f.cutout
+            && !f.scene_paused
+            && f.rain_look.snow_settles
+            && f.rain_look.sand <= 0.0
+            && (snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
+            && self.rain_shelter(f);
+        let level = self.shelter_centre.map_or(0.0, |c| c.z) - crate::snow_lee::GROUND_BELOW;
+        let straight = self.shelter_matrix();
+        if self
+            .snow_lee
+            .plan(Instant::now(), lee, Vec2::from(f.rain_look.wind), straight, level)
+        {
+            let size = self.shadow_size / 2;
+            if self.snow_lee.target.as_ref().is_none_or(|t| t.size != size) {
+                let lost = self.lost.get();
+                self.snow_lee.target = extra(&mut self.oom, &self.device, lost, "snow under cover map", |d| {
+                    let uniform = std::mem::size_of::<ShadowU>() as u64;
+                    crate::snow_lee::Target::new(d, size, SHADOW_FORMAT, &self.shadow_layout, &self.lin_clamp, uniform)
+                });
+                self.remake_frame_groups();
+            }
+            if self.snow_lee.target.is_none() {
+                self.snow_lee.reset();
+            }
+        }
+        // footprints while snow lies and they are wanted'''
+
+[[patch]]
+id = "snow-lee-uniform"
+why = "the pass's own view"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        // glow passes only when some visible face glows (RenderGlow)'''
+replace = '''// aurora-local-patch: snow-lee-uniform
+        if let (true, Some(m), Some(t)) = (self.snow_lee.due(), self.snow_lee.drawn(), &self.snow_lee.target) {
+            let u = ShadowU {
+                vp: m.to_cols_array_2d(),
+                anim_clock: self.anim_now,
+                kind: [1, 0, u32::from(shadow_sides), 0],
+            };
+            self.queue.write_buffer(&t.buffer, 0, bytemuck::bytes_of(&u));
+        }
+        // glow passes only when some visible face glows (RenderGlow)'''
+
+[[patch]]
+id = "snow-lee-redraw"
+why = "with the shadows off, the cover map's casters are drawn when the view is due"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        let shelter_kept = shelter_only
+            && self'''
+replace = '''// (the snow under cover needs the cover map's casters this frame)
+        // aurora-local-patch: snow-lee-redraw
+        let shelter_kept = shelter_only
+            && !self.snow_lee.due()
+            && self'''
+
+[[patch]]
+id = "snow-lee-pass"
+why = "the cover map's casters once more, down the falls"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        if !shelter_marked {
+            mark(&mut encoder, MARK_SHELTER_BEGIN);'''
+replace = '''// aurora-local-patch: snow-lee-pass
+        if shelter
+            && self.snow_lee.due()
+            && let Some(lee) = &self.snow_lee.target
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("snow under cover"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &lee.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(1, &self.records_bind_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.set_vertex_buffer(0, scene.vertices.slice(..));
+            pass.set_vertex_buffer(1, scene.skin.slice(..));
+            pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_bind_group(3, &lee.group, &[]);
+            let k = self.shelter_slot;
+            draw(&mut pass, &self.pipelines.shelter_terrain, rg.spot_terrain[k]);
+            let (off, count) = rg.spot[k];
+            if count > 0 || gpu_on {
+                pass.set_pipeline(&self.pipelines.shelter);
+                if count > 0 {
+                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
+                    calls.set(calls.get() + 1);
+                }
+                draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
+            }
+        }
+        if !shelter_marked {
+            mark(&mut encoder, MARK_SHELTER_BEGIN);'''
+
+[[patch]]
+id = "snow-lee-shift"
+why = "a border crossing: the drawn view is of the old positions"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''
+        self.rain_wet.shift(by);
+        self.snow_trail.shift(by);'''
+replace = '''// aurora-local-patch: snow-lee-shift
+        self.snow_lee.reset();
+        self.rain_wet.shift(by);
+        self.snow_trail.shift(by);'''
+
+[[patch]]
+id = "snow-lee-shader"
+why = "where the slanted fall reaches"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+// How snow lies on the surface at `lies_at`, whose facing is `n` (lit by'''
+replace = '''// aurora-local-patch: snow-lee-shader
+// Snow under cover: the cover map's square seen down the way a flake falls
+// in the wind (snow_lee.rs): the first surface each fall meets.
+@group(0) @binding(64) var snow_lee_map: texture_depth_2d;
+
+// How deep the flat snow lies at `world` because the slanted fall reaches it:
+// the open's own depth where `world` is on the first surface its fall meets,
+// else 0 (what is not in the map, as avatars, is on none). A zero matrix:
+// not drawn.
+fn snow_lee_lying(world: vec3<f32>) -> f32 {
+    let depth = frame.snow_cover.y;
+    if (depth <= 0.002) { return 0.0; }
+    let m = frame.snow_lee_vp;
+    let lp = m * vec4<f32>(world, 1.0);
+    if (lp.w < 0.5) { return 0.0; }
+    let uv = vec2<f32>(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return 0.0; }
+    let size = vec2<i32>(textureDimensions(snow_lee_map));
+    let pos = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(pos));
+    let f = fract(pos);
+    // (the gate widens far off, as the open snow's does)
+    let far_off = clamp((distance(world, frame.camera_pos.xyz) - 15.0) * 0.012, 0.0, 0.4);
+    var on = vec4<f32>(0.0);
+    let offs = array<vec2<i32>, 4>(vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
+    for (var k = 0; k < 4; k++) {
+        let d = textureLoad(snow_lee_map, clamp(i + offs[k], vec2<i32>(0), size - vec2<i32>(1)), 0);
+        if (d >= 0.999) { continue; }
+        // the height of the surface that fall meets (depth is the height's)
+        let h = (d - m[3].z) / m[2].z;
+        on[k] = 1.0 - smoothstep(0.1 + far_off, 0.25 + far_off, abs(h - world.z));
+    }
+    return depth * mix(mix(on.x, on.y, f.x), mix(on.z, on.w, f.x), f.y);
+}
+
+// How snow lies on the surface at `lies_at`, whose facing is `n` (lit by'''
+
+[[patch]]
+id = "snow-lee-paint"
+why = "the flat snow also lies where the slanted fall reaches"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+    if (depth < 0.0) { depth = snow_lying(lies_at + n * 0.05); }'''
+replace = '''// aurora-local-patch: snow-lee-paint
+    if (depth < 0.0) { depth = max(snow_lying(lies_at + n * 0.05), snow_lee_lying(lies_at)); }'''
+
+[[patch]]
+id = "snow-lee-taper-test-file"
+why = "the slope's functions, run as the shader has them"
+paths = ["crates/aurora-render/src/deep_snow_taper_tests.rs"]
+op = "add_file"
+source = "files/snow-lee/deep_snow_taper_tests.rs"
+
+[[patch]]
+id = "snow-lee-taper-test-mod"
+why = "declare the tests"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = '''
+mod cutout;'''
+replace = '''mod cutout;
+// aurora-local-patch: snow-lee-taper-test-mod
+#[cfg(test)]
+mod deep_snow_taper_tests;'''
+
+[[patch]]
+id = "snow-lee-taper-functions"
+why = "where the pile ends, and the share of its height it keeps there"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+// What `fs_snow_points` writes for each of deep snow's grid points'''
+replace = '''// aurora-local-patch: snow-lee-taper-functions
+// Where raised snow ends (under leaves, past a roof's edge, at the rim of a
+// melted patch) the pile slopes down to the ground over about its own height,
+// at least SNOW_TAPER_MIN, so that no wall of snow stands there. Its height
+// only: how much lies there, and what is painted, stay. Under what stands
+// over it (an eave, a wall, furniture, leaves) it is not drawn at all.
+// snow-taper-pure-begin
+const SNOW_TAPER_MIN: f32 = 0.15;
+// the share of its height kept with the end at the next cell, within half
+// the run, and within the whole run
+const SNOW_TAPER_SHARE: vec3<f32> = vec3<f32>(0.0, 0.6, 0.9);
+// what stands this far over the pile's surface ends it (as much as snow does
+// not fill over, `SNOW_FILL_STEP`)
+const SNOW_TAPER_COVERED: f32 = 0.42;
+// no raised snow is drawn under what stands more than this over it
+const SNOW_MESH_UNDER: f32 = 0.05;
+
+// Whether a pixel of the raised snow at height `z` lies under something: the
+// topmost surface there, `top`, over it. It is then left out, so that the
+// snow carried past its last open spot never comes through a thin wall.
+fn snow_mesh_covered(top: f32, z: f32) -> bool {
+    return top > z + SNOW_MESH_UNDER;
+}
+
+// Whether a pile whose surface would be at `z` ends at a spot: `top` (the
+// topmost surface there, -1e9: not looked for) stands over it, or the base
+// map's texel `b` (x, y its surfaces, w 0: none) knows no surface to go on
+// to, nothing at all or only one above. A surface at or below `z` goes on: a
+// drop has its own rounding (`snow_shoulder`).
+fn snow_taper_ends(b: vec4<f32>, z: f32, top: f32) -> bool {
+    if (top > z + SNOW_TAPER_COVERED || b.w <= 0.25) { return true; }
+    let upper = b.x > -1e8 && b.x < z + 0.25;
+    let lower = b.y > -1e8 && b.y < z + 0.25;
+    return !(upper || lower);
+}
+
+// The share of its height a pile keeps, `ends` where an end was found (x the
+// next cell, y half the run, z the whole run).
+fn snow_taper_share(ends: vec3<bool>) -> f32 {
+    if (ends.x) { return SNOW_TAPER_SHARE.x; }
+    if (ends.y) { return SNOW_TAPER_SHARE.y; }
+    return select(1.0, SNOW_TAPER_SHARE.z, ends.z);
+}
+
+// The share of `height` m kept `dist` m from snow only `other` m high: no
+// steeper than 45 degrees.
+fn snow_taper_thinner(height: f32, other: f32, dist: f32) -> f32 {
+    return clamp((other + dist) / max(height, 1e-3), 0.0, 1.0);
+}
+// snow-taper-pure-end
+
+// The base map's nearest texel at `xy` (none outside it).
+fn snow_base_texel(xy: vec2<f32>) -> vec4<f32> {
+    let i = vec2<i32>(round((xy - frame.snow_far.zw) / SNOW_BASE_TEXEL - vec2<f32>(0.5)));
+    let size = vec2<i32>(textureDimensions(snow_base));
+    if (any(i < vec2<i32>(0)) || any(i >= size)) { return vec4<f32>(-1e9, -1e9, 0.0, 0.0); }
+    return textureLoad(snow_base, i, 0);
+}
+
+// How high deep snow stands (m) where it lies `lying` (0..1).
+fn snow_deep_height(lying: f32) -> f32 {
+    return lying * smoothstep(SNOW_MESH_SOLID, 0.9, lying) * SNOW_DEEP_TOP * 0.8;
+}
+
+// Whether the pile ends at `xy`, where its surface would be at `z`; `covers`:
+// what stands over it is looked for too.
+fn snow_taper_end_at(xy: vec2<f32>, z: f32, covers: bool) -> bool {
+    var top = -1e9;
+    if (covers) { top = rain_surface_height(xy, z); }
+    return snow_taper_ends(snow_base_texel(xy), z, top);
+}
+
+// The share of its `height` the pile keeps at the grid point `at`, on the
+// surface at `z` sloping by `tilt`, among cells `span` wide: the next cells
+// looked at (the mesh's triangles reach them), then half the run and the whole
+// of it, along the axes. `open`: the base map knows nothing over or under this
+// point within three texels (`snow_base_open`): within that, nothing can
+// stand over the spots looked at, and it is not looked for.
+fn snow_taper(at: vec2<f32>, z: f32, tilt: vec2<f32>, height: f32, span: f32, open: bool) -> f32 {
+    let over = max(height, SNOW_TAPER_MIN);
+    let run = vec3<f32>(span, max(0.5 * over, span), max(over, span));
+    let covers = !(open && run.z <= 3.0 * SNOW_BASE_TEXEL);
+    var dirs = array<vec2<f32>, 6>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
+        vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0));
+    var ends = vec3<bool>(false, false, false);
+    var thinner = 1.0;
+    // (each spot against the surface's own slope: on a steep hill the ground
+    // a coarse cell up is not something standing over it)
+    for (var k = 0; k < 6; k++) {
+        let o = dirs[k] * run.x;
+        ends.x = ends.x || snow_taper_end_at(at + o, z + dot(tilt, o), covers);
+    }
+    for (var k = 0; k < 4; k++) {
+        let mid = dirs[k] * run.y;
+        let far = dirs[k] * run.z;
+        ends.y = ends.y || snow_taper_end_at(at + mid, z + dot(tilt, mid), covers);
+        ends.z = ends.z || snow_taper_end_at(at + far, z + dot(tilt, far), covers);
+        thinner = min(thinner, snow_taper_thinner(height, snow_deep_height(snow_memory_depth(at + mid)), run.y));
+    }
+    return min(snow_taper_share(ends), thinner);
+}
+
+// What `fs_snow_points` writes for each of deep snow's grid points'''
+
+[[patch]]
+id = "snow-lee-taper-point"
+why = "each grid point carries what its pile loses, over its memory's depth"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+    out.ground = vec4<f32>(snow_ground_tilt(at, on_terrain.x, on_terrain.y > 0.5), on_terrain.x, snow_memory_depth(at) + 4.0 * on_terrain.y);'''
+replace = '''// aurora-local-patch: snow-lee-taper-point
+    // (w also carries 8 times the height lost at the pile's end, in
+    // thousandths: 0 none, `snow_taper`)
+    let memory = snow_memory_depth(at);
+    let height = snow_deep_height(memory);
+    let tilt = snow_ground_tilt(at, on_terrain.x, on_terrain.y > 0.5);
+    var lost = 0.0;
+    if (height > 0.0) {
+        let from_me = abs(at - q.me);
+        let grow = select(smoothstep(SNOW_MESH_MORPH_FROM, SNOW_MESH_MORPH_TO, max(from_me.x, from_me.y) / q.half), 0.0, q.last);
+        let share = snow_taper(at, on_terrain.x, tilt, height, q.s * (1.0 + grow), snow_base_open(b));
+        lost = round((1.0 - share) * 1000.0);
+    }
+    out.ground = vec4<f32>(tilt, on_terrain.x, memory + 4.0 * on_terrain.y + 8.0 * lost);'''
+
+[[patch]]
+id = "snow-lee-taper-decode"
+why = "the point's w, taken apart"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+    let gp_terrain = gp.w >= 3.5;'''
+replace = '''// aurora-local-patch: snow-lee-taper-decode
+    let gp_lost = floor(gp.w / 8.0);
+    let gp_w = gp.w - 8.0 * gp_lost;
+    let gp_terrain = gp_w >= 3.5;'''
+
+[[patch]]
+id = "snow-lee-taper-memory"
+why = "the memory alone, as before"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+    var memory = gp.w - select(0.0, 4.0, gp_terrain);'''
+replace = '''// aurora-local-patch: snow-lee-taper-memory
+    var memory = gp_w - select(0.0, 4.0, gp_terrain);'''
+
+[[patch]]
+id = "snow-lee-taper-neighbour"
+why = "a carried corner reads its neighbours' memory alone"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+                memory = max(memory, o.w - select(0.0, 4.0, o.w >= 3.5));'''
+replace = '''// aurora-local-patch: snow-lee-taper-neighbour
+                let ow = o.w - 8.0 * floor(o.w / 8.0);
+                memory = max(memory, ow - select(0.0, 4.0, ow >= 3.5));'''
+
+[[patch]]
+id = "snow-lee-taper-height"
+why = "the pile alone is lowered: what lies there is unchanged"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+    let deep = lying * smoothstep(SNOW_MESH_SOLID, 0.9, lying) * SNOW_DEEP_TOP * 0.8;'''
+replace = '''// aurora-local-patch: snow-lee-taper-height
+    let deep = snow_deep_height(lying) * (1.0 - 0.001 * gp_lost);'''
+
+[[patch]]
+id = "snow-lee-taper-cut"
+why = "no raised snow under what stands over it"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''
+        let rise = select(0.0, edge_at.x - edge_at.y, edge_at.x > -1e8 && edge_at.y > -1e8);
+        let fill_slope'''
+replace = '''// aurora-local-patch: snow-lee-taper-cut
+        if (snow_mesh_covered(floor_at.x, in.world.z)) { discard; }
+        let rise = select(0.0, edge_at.x - edge_at.y, edge_at.x > -1e8 && edge_at.y > -1e8);
+        let fill_slope'''
+
+[[patch]]
+id = "snow-lee-taper-demo-room"
+why = "a room with a thin wall and a low roof outside it"
+paths = ["crates/aurora-viewer/src/demo_snow_drifts.rs"]
+op = "literal"
+find = '''
+pub fn enabled() -> bool {'''
+replace = '''// aurora-local-patch: snow-lee-taper-demo-room
+/// `AURORA_DEMO_SNOW_DRIFTS=room`: east of the roof, a room under a roof of
+/// its own, its west wall 5 cm thick, and outside that wall a low flat roof
+/// 1 m up that takes snow: none of it may show inside.
+fn room() -> Vec<ObjectUpdate> {
+    let at = |x: f32, z: f32| Vec3::new(x, 134.0, floor_at(x, 134.0) + z);
+    let wall = [0.75, 0.7, 0.6, 1.0];
+    vec![
+        slab(3_700_104, at(140.0, 1.3), Quat::IDENTITY, Vec3::new(0.05, 4.0, 2.6), wall),
+        slab(
+            3_700_105,
+            at(141.6, 2.65),
+            Quat::IDENTITY,
+            Vec3::new(3.4, 4.2, 0.1),
+            [0.45, 0.3, 0.25, 1.0],
+        ),
+        slab(
+            3_700_106,
+            at(138.75, 0.95),
+            Quat::IDENTITY,
+            Vec3::new(2.45, 4.0, 0.1),
+            [0.35, 0.35, 0.4, 1.0],
+        ),
+    ]
+}
+
+fn room_asked() -> bool {
+    std::env::var("AURORA_DEMO_SNOW_DRIFTS").is_ok_and(|v| v.trim() == "room")
+}
+
+pub fn enabled() -> bool {'''
+
+[[patch]]
+id = "snow-lee-taper-demo-view"
+why = "the camera inside the room, on the thin wall"
+paths = ["crates/aurora-viewer/src/demo_snow_drifts.rs"]
+op = "literal"
+find = '''
+    let at = Vec3::new(131.0, 133.5, floor_at(131.0, 133.5) + 0.5);'''
+replace = '''// aurora-local-patch: snow-lee-taper-demo-view
+    if room_asked() {
+        let at = Vec3::new(140.0, 134.0, floor_at(140.0, 134.0) + 1.1);
+        return Some((at + Vec3::new(2.6, -1.5, 0.6), at));
+    }
+    let at = Vec3::new(131.0, 133.5, floor_at(131.0, 133.5) + 0.5);'''
+
+[[patch]]
+id = "snow-lee-taper-demo-objects"
+why = "the room's parts, when asked"
+paths = ["crates/aurora-viewer/src/demo_snow_drifts.rs"]
+op = "literal"
+find = '''
+    log::info!("demo snow drifts: a pitched roof and a wall in a west wind");'''
+replace = '''// aurora-local-patch: snow-lee-taper-demo-objects
+    let mut objects = objects;
+    if room_asked() {
+        objects.extend(room());
+    }
+    log::info!("demo snow drifts: a pitched roof and a wall in a west wind");'''
+
+[[patch]]
+id = "snow-lee-taper-demo-doc"
+why = "the room value and what to see in it"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''
+| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |'''
+replace = '''| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high\|room` | A pitched roof and a wall in a west wind, where the snow piles up, sloping down to nothing where it ends; `room`: from inside a room with a 5 cm wall, a low roof outside: no snow shows inside <!-- // aurora-local-patch: snow-lee-taper-demo-doc --> |'''
+
+[[patch]]
+id = "snow-lee-doc"
+why = "what the drifts demo shows of it"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''
+  avatar nearer or farther, deep snow's cells there are finer or coarser.'''
+replace = '''  avatar nearer or farther, deep snow's cells there are finer or coarser.
+  <!-- // aurora-local-patch: snow-lee-doc -->
+  Under the roof the wind also carries flat snow in from its west end, as
+  far as the fall's slant reaches (the wall in the way keeps its share off),
+  whitening as slowly as the open ground; with no wind, none.'''

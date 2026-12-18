@@ -1,0 +1,228 @@
+# Log volume: info lines that say again what the log already says are
+# written at debug level. Nothing but the level of these lines changes.
+#
+# What was wrong: a viewer left in-world wrote about 360,000 info lines a
+# day, nine in ten of them from five kinds of line. Where the output goes to a
+# rate-limited system log, that pushed other programs' lines out.
+#
+# Why each one fired so often (read from two hours of such a log, 37,001
+# lines):
+# - "own animations: N playing, started [...], stopped [...], restarted
+#   [...]" (world/mod.rs, one line for each of the simulator's animation
+#   lists for our avatar; 19,788 lines): worn scripts start and stop short
+#   animations all the time, one of them alone 6,352 times (a pose shorter
+#   than a frame, started again about every second). Every line is a real
+#   change, and 117 animations make all of them. Only 7 lines had the
+#   three lists empty: leaving out the lines "without a change" would not
+#   have helped.
+# - "own animation timed stop: <id>" (app.rs, one line when a one-shot of
+#   ours ends; 2,532 lines, 1,794 of them the same animation): the same
+#   cause, seen from the motion's end.
+# - "follow simulator list: avatar <id>: ..." (7,108 lines): the same cause
+#   again, seen from the drawn list. That line is patch 96's own, and its
+#   part is in patch 96 (files/follow-sim-list/follow_sim.rs), not here.
+# - "water sea grid: shelter prims changing ..." (scene/water_effects.rs;
+#   1,844 lines): the 2-second scan of what shelters the sea names the
+#   prims that moved since the last one, and prims that keep moving are
+#   named every time (the same four in 1,427 lines).
+# - "auto hover standing model / rigid surface / estimate" (scene/
+#   auto_hover.rs; 193 of each): the hover height is measured again when
+#   the outfit's signature changes, here about every 37 s, and nearly every
+#   time to the same numbers (3 to 6 different texts in the 193). What
+#   changes the signature without changing the result was not found; it
+#   costs a measuring job each time and is not this patch's subject.
+#
+# The rule (log_repeats.rs, the module's own page says it in full):
+# - an event line (animations, prims) is written at info when one of the
+#   things it names was not named by that line in the last 5 minutes,
+#   started and stopped counted apart; else at debug. A line naming
+#   nothing is never written at info;
+# - a state line (the hover height's three) is written at info when its
+#   text is not the last one written; else at debug;
+# - an info line ends with " (+N repeats at debug level)" when lines were
+#   held back before it, and a place that only repeats still writes one
+#   line every 5 minutes, so a report shows that there was more;
+# - `RUST_LOG=info,aurora_viewer::world=debug` (or the module of another
+#   of these lines) gives every line back, as before.
+# What a report needs stays: the first start and stop of every animation,
+# whatever is new (the animations of a teleport or of a sit among the
+# cycling ones), every change of the measured height.
+#
+# The same two hours replayed by the rule: 869 of the 22,320 animation
+# lines of this patch stay at info, 83 of the 1,844 shelter lines and 13 of
+# the 579 hover lines: 965 of 24,743. With patch 96's part (542 of its
+# 7,108 lines): 1,507 of 31,851, 126 instead of 2,654 for 10 minutes.
+#
+# How to check: `AURORA_DEMO=1 AURORA_DEMO_CLASSIC=1
+# AURORA_DEMO_EMOTE=smile,3,self,pose RUST_LOG=info` plays a one-frame pose
+# on our avatar every 240 frames: "own animation timed stop" is written
+# for the first round only, and with `RUST_LOG=info,aurora_viewer::app=debug`
+# for every round. Tests: log_repeats::tests (a cycle is written once and
+# counted, a line about nothing never, quiet counted from the last naming,
+# sites apart, the memory bounded, state lines on a change, two
+# busy hours).
+#
+# The reference viewers write none of these lines; they are upstream's own
+# diagnostics.
+#
+# Needs no other patch, and no patch needs this one (patch 92's demo text
+# says what its log line looks like where this one applies). Apply or skip
+# the whole file. To drop when upstream limits these lines itself.
+
+[[patch]]
+id = "log-volume-module"
+why = "the rule: which line is news and which a repeat, with its tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/log_repeats.rs"]
+source = "files/log-volume/log_repeats.rs"
+
+[[patch]]
+id = "log-volume-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/main.rs"]
+op = "literal"
+find = """mod local_bakes;
+mod logging;"""
+replace = """mod local_bakes;
+mod log_repeats; // aurora-local-patch: log-volume-mod
+mod logging;"""
+
+[[patch]]
+id = "log-volume-own-animations"
+why = "the line of our avatar's animation lists at info only when it names an animation not named in the last 5 minutes"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = """                    log::info!(
+                        "own animations: {} playing, started {started:?}, stopped {stopped:?}, restarted {restarted:?}",
+                        anims.len()
+                    );"""
+replace = """// aurora-local-patch: log-volume-own-animations
+                    // (worn scripts start and stop the same short animations
+                    // several times a second, one line each: at info what
+                    // names an animation the log has not had for a while,
+                    // the cycles after it at debug, crate::log_repeats)
+                    crate::log_repeats::write(
+                        module_path!(),
+                        "own animations",
+                        &[&started[..], &stopped[..], &restarted[..]],
+                        || {
+                            format!(
+                                "own animations: {} playing, started {started:?}, stopped {stopped:?}, restarted {restarted:?}",
+                                anims.len()
+                            )
+                        },
+                    );"""
+
+[[patch]]
+id = "log-volume-timed-stop"
+why = "the line of a one-shot's timed stop at info only for an animation not named in the last 5 minutes"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """                log::info!("own animation timed stop: {anim}, finish_anim={}", flags != 0);"""
+replace = """// aurora-local-patch: log-volume-timed-stop
+                // (a one-frame pose a script plays every second ends every
+                // second: its first stop at info, the next ones at debug)
+                crate::log_repeats::write(module_path!(), "own animation timed stop", &[&[anim][..]], || {
+                    format!("own animation timed stop: {anim}, finish_anim={}", flags != 0)
+                });"""
+
+[[patch]]
+id = "log-volume-shelter-prims"
+why = "the line of the sea's shelter prims that moved at info only when it names a prim not named in the last 5 minutes"
+paths = ["crates/aurora-viewer/src/scene/water_effects.rs"]
+op = "literal"
+find = """                        log::info!(
+                            "water sea grid: shelter prims changing (moved: held out {MOVER_HOLD:.0} s; unmoved: kept): {}",
+                            moved.iter().chain(held.iter()).take(12).cloned().collect::<Vec<_>>().join(", ")
+                        );"""
+replace = """// aurora-local-patch: log-volume-shelter-prims
+                        // (prims that keep moving are named at every scan,
+                        // every 2 s: at info when one of them is new to
+                        // the log, at debug while the same ones go on)
+                        crate::log_repeats::write(module_path!(), "shelter prims changing", &[&moved[..], &held[..]], || {
+                            format!(
+                                "water sea grid: shelter prims changing (moved: held out {MOVER_HOLD:.0} s; unmoved: kept): {}",
+                                moved.iter().chain(held.iter()).take(12).cloned().collect::<Vec<_>>().join(", ")
+                            )
+                        });"""
+
+[[patch]]
+id = "log-volume-hover-model"
+why = "the hover height's standing-model line at info only when its numbers changed"
+paths = ["crates/aurora-viewer/src/scene/auto_hover.rs"]
+op = "literal"
+find = """            log::info!(
+                "auto hover standing model: shape body {body_height:.3} m, shape hover {shape_hover:.3} m, physical box {box_height:.3} m, neutral root reference {root_height:.3} m"
+            );"""
+replace = """// aurora-local-patch: log-volume-hover-model
+            // (measured again at every change of the outfit's signature,
+            // most often to the same numbers: at info when they changed)
+            crate::log_repeats::write_state(
+                module_path!(),
+                "auto hover standing model",
+                format!(
+                    "auto hover standing model: shape body {body_height:.3} m, shape hover {shape_hover:.3} m, physical box {box_height:.3} m, neutral root reference {root_height:.3} m"
+                ),
+            );"""
+
+[[patch]]
+id = "log-volume-hover-geometry"
+why = "the hover height's rigid-surface line of a prim at info only when its numbers changed"
+paths = ["crates/aurora-viewer/src/scene/auto_hover.rs"]
+op = "literal"
+find = """                        }
+                        let (size, rotation, center) = model.to_scale_rotation_translation();
+                        log::info!(
+                            "auto hover rigid surface: size {size:.3?}, neutral center {center:.3?}, rotation {rotation:.4?}, lowest {min:?}"
+                        );"""
+replace = """}
+                        let (size, rotation, center) = model.to_scale_rotation_translation();
+                        // aurora-local-patch: log-volume-hover-geometry
+                        crate::log_repeats::write_state(
+                            module_path!(),
+                            "auto hover rigid surface",
+                            format!(
+                                "auto hover rigid surface: size {size:.3?}, neutral center {center:.3?}, rotation {rotation:.4?}, lowest {min:?}"
+                            ),
+                        );"""
+
+[[patch]]
+id = "log-volume-hover-mesh"
+why = "the hover height's rigid-surface line of a rigid mesh at info only when its numbers changed"
+paths = ["crates/aurora-viewer/src/scene/auto_hover.rs"]
+op = "literal"
+find = """                        if let Some(model) = rigid {
+                            let (size, rotation, center) = model.to_scale_rotation_translation();
+                            log::info!(
+                                "auto hover rigid surface: size {size:.3?}, neutral center {center:.3?}, rotation {rotation:.4?}, lowest {min:?}"
+                            );"""
+replace = """if let Some(model) = rigid {
+                            let (size, rotation, center) = model.to_scale_rotation_translation();
+                            // aurora-local-patch: log-volume-hover-mesh
+                            crate::log_repeats::write_state(
+                                module_path!(),
+                                "auto hover rigid surface",
+                                format!(
+                                    "auto hover rigid surface: size {size:.3?}, neutral center {center:.3?}, rotation {rotation:.4?}, lowest {min:?}"
+                                ),
+                            );"""
+
+[[patch]]
+id = "log-volume-hover-estimate"
+why = "the hover height's estimate line at info only when its numbers changed"
+paths = ["crates/aurora-viewer/src/scene/auto_hover.rs"]
+op = "literal"
+find = """        log::info!(
+            "auto hover estimate: reference {:.3} m, lowest {min:?}, raw {height:.3} m, neutral pelvis {:.3} m, {surfaces} surfaces",
+            self.ground,
+            matrices[rig.pelvis].w_axis.z
+        );"""
+replace = """// aurora-local-patch: log-volume-hover-estimate
+        crate::log_repeats::write_state(
+            module_path!(),
+            "auto hover estimate",
+            format!(
+                "auto hover estimate: reference {:.3} m, lowest {min:?}, raw {height:.3} m, neutral pelvis {:.3} m, {surfaces} surfaces",
+                self.ground, matrices[rig.pelvis].w_axis.z
+            ),
+        );"""

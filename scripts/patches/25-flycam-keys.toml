@@ -1,0 +1,202 @@
+# The keyboard walks and turns the avatar while the joystick flycam is on.
+#
+# Upstream gives the movement keys to the joystick flycam (its issue 4613,
+# "the movement keys fly the joystick flycam"):
+#  - in VR they fly it through the device's axes;
+#  - on a screen joystick_flycam_step also flies it with them, through the Game
+#    Control flycam's key path (flycam_keys_step);
+#  - the input is then cleared and update_move_input returns, so no key, nor
+#    any button of the Controls window, reaches the avatar;
+#  - seated, SeatedView::camera_keys keeps the keys whole for the flycam, so
+#    neither the seated camera nor a vehicle or a script that took the controls
+#    gets them.
+# Upstream cites the flycam key bindings of the viewer it follows there.
+# Firestorm has no flycam key mode (indra/newview/llviewerinput.cpp,
+# llviewerinput.h, app_settings/key_bindings.xml): under its flycam the keys
+# keep moving the avatar, and this build does the same on a screen. Firestorm
+# also ends the flycam on avatar movement (LLAgentCamera::resetView,
+# indra/newview/llagentcamera.cpp); this private build deliberately keeps it.
+#
+# On a screen, in this build, the joystick flycam is flown by the device only:
+#  - upstream's key flight is left out of the flycam step;
+#  - the step no longer clears the input and update_move_input goes on, so the
+#    keys and the Controls window walk and turn the avatar;
+#  - seated, each key goes where it goes with the flycam off: a key a vehicle
+#    or a script took reaches it, the others are the seated camera's.
+# Three things are held back while the flycam is on:
+#  - the "moving brings the camera back" reset (it ends the flycam: snap-back);
+#  - the camera keys (Alt + arrows, the Controls window's orbit and pan, the
+#    viewfinder pad, the keys the seated camera takes): they would move the
+#    follow camera nobody is looking at;
+#  - the SpaceMouse axes counted as "jump" by the crouch toggle.
+# The SpaceMouse itself still never drives the avatar: joystick_avatar returns
+# early while the flycam is active. Camera.update returns early on a flycam, so
+# the follow camera is not updated, and AgentUpdate keeps sending the flycam's
+# position. Escape, "Reset camera" and Alt+Shift+F still end it.
+#
+# In VR (upstream's VR flycam, c0b5233c) upstream's behaviour is kept
+# unchanged: the keys go to the flycam and nothing reaches the avatar.
+#
+# The rule (the joystick flycam takes the keys in VR only) and its test live
+# in the patch's own module, app/flycam_keys.rs. Upstream's seated test keeps
+# its coverage: it now states the screen case first, then the VR case it was
+# written for.
+#
+# The Game Controls fly camera (upstream's, app/game_control.rs) is separate
+# and unaffected: while it flies, update_move_input still returns before this
+# patch's code (the `game_control.flycam` branch) and its keys fly it. Game
+# Controls avatar input (game_control_avatar) stays out while any fly camera
+# is on, as upstream: with the joystick flycam only the keyboard and the
+# Controls window reach the avatar.
+
+[[patch]]
+id = "flycam-keys-module"
+why = "the rule (the joystick flycam takes the movement keys in VR only) and its test"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/app/flycam_keys.rs"]
+source = "files/flycam-keys/flycam_keys.rs"
+
+[[patch]]
+id = "flycam-keys-app-mod"
+why = "declare the rule's module"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "mod follow;"
+replace = """mod flycam_keys; // aurora-local-patch: flycam-keys-app-mod
+mod follow;"""
+
+[[patch]]
+id = "flycam-keys-device-only"
+why = "on a screen the device alone flies the joystick flycam: upstream's key flight (flycam_keys_step) is left out"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "joystick_flycam_step"
+find = '''if self.vr_camera.is_none() {
+            let profile = if self.joystick.flycam_gamepad {
+                &self.settings.gamepad
+            } else {
+                &self.settings.joystick
+            };
+            let allow_roll = !profile.auto_level;
+            self.flycam_keys_step(keys, allow_roll, dt);
+        }'''
+replace = '''// aurora-local-patch: flycam-keys-device-only
+        // on a screen the device alone flies the joystick flycam: upstream's key
+        // flight is left out here and the keys stay in the input for the avatar'''
+
+[[patch]]
+id = "flycam-keys-step"
+why = "outside VR the flycam step only steps the camera; it no longer wipes the keyboard input and its timers (in VR the keys fly the flycam, as upstream)"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "joystick_flycam_step"
+find = '''self.input = MoveInput::default();
+        self.fb_since = None;
+        self.lr_since = None;
+        self.up_since = None;
+        if self.vr_camera.is_none() {
+            self.turn_since = None;
+        }'''
+replace = '''// aurora-local-patch: flycam-keys-step
+        // outside VR the keyboard keeps walking the avatar: update_move_input goes on
+        if self.vr_camera.is_some() {
+            self.input = MoveInput::default();
+            self.fb_since = None;
+            self.lr_since = None;
+            self.up_since = None;
+        }'''
+
+[[patch]]
+id = "flycam-keys-seated"
+why = "seated on a screen the joystick flycam takes no key: each key goes where it goes with the flycam off (upstream keeps them whole for the flycam)"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "camera_keys"
+find = "&& !self.flycam"
+replace = '''// aurora-local-patch: flycam-keys-seated
+            // the joystick flycam takes the keys in VR only (app/flycam_keys.rs)
+            && !flycam_keys::takes_keys(self.flycam, self.vr)'''
+
+[[patch]]
+id = "flycam-keys-seated-test"
+why = "upstream's seated test states this build's rule: on a screen the flycam leaves the seated keys alone; its own case (the keys stay whole for the flycam) is the VR one"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "seated_under_the_flycam_the_keys_stay_for_the_flycam"
+find = '''let flycam = SeatedView { flycam: true, ..seated };
+            assert!(!flycam.camera_keys());'''
+replace = '''// aurora-local-patch: flycam-keys-seated-test
+            // this build: on a screen the joystick flycam takes no key, so the seated
+            // keys go where they go without it (app/flycam_keys.rs has that test);
+            // what follows is the case where it takes them, VR
+            let screen = SeatedView { flycam: true, ..seated };
+            assert!(screen.camera_keys(), "on a screen the flycam leaves the seated keys alone");
+            let flycam = SeatedView {
+                flycam: true,
+                vr: true,
+                ..seated
+            };
+            assert!(!flycam.camera_keys());'''
+
+[[patch]]
+id = "flycam-keys-call"
+why = "update_move_input goes on after the flycam step outside VR, and remembers whether the flycam is on"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "update_move_input"
+find = '''if self.joystick.active {
+            i.turn_held = turn_held(&mut self.turn_since, &i);
+            self.joystick_flycam_step(&i, dt);
+            return;
+        }'''
+replace = '''// aurora-local-patch: flycam-keys-call
+        // this build: what the comment above says holds in VR only; on a screen
+        // the flycam step leaves the keys and this function goes on
+        let flycam = self.joystick.active;
+        if flycam_keys::takes_keys(flycam, self.vr_camera.is_some()) {
+            i.turn_held = turn_held(&mut self.turn_since, &i);
+            self.joystick_flycam_step(&i, dt);
+            return;
+        }
+        if flycam {
+            self.joystick_flycam_step(&i, dt);
+        }'''
+
+[[patch]]
+id = "flycam-keys-crouch"
+why = "the SpaceMouse's camera axes are not the avatar's jump for the crouch toggle"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "update_move_input"
+find = "let joystick_up = self.camera.free().is_none() && (self.joystick.motion.axes[2] > 0.0 || self.joystick.motion.jump || self.joystick.motion.rise);"
+replace = '''// aurora-local-patch: flycam-keys-crouch
+        let joystick_up = self.camera.free().is_none()
+            && !flycam
+            && (self.joystick.motion.axes[2] > 0.0 || self.joystick.motion.jump || self.joystick.motion.rise);'''
+
+[[patch]]
+id = "flycam-keys-reset"
+why = "walking must not bring the camera back to the avatar (resetView ends the flycam)"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "update_move_input"
+find = """            i.resets_camera(self.crouch_toggle.latched())
+        };"""
+replace = """i.resets_camera(self.crouch_toggle.latched())
+        };
+        // aurora-local-patch: flycam-keys-reset
+        let moving = moving && !flycam;"""
+
+[[patch]]
+id = "flycam-keys-camera-keys"
+why = "the camera keys (the seated camera's included), the viewfinder pad and the gamepad's avatar camera would move the follow camera hidden behind the flycam (upstream returned before them too)"
+paths = ["crates/aurora-viewer/src/**/*.rs"]
+op = "literal"
+fn = "update_move_input"
+find = "self.input = i;"
+replace = '''self.input = i;
+        // aurora-local-patch: flycam-keys-camera-keys
+        if flycam {
+            self.cam_key_since.fill(None);
+            return;
+        }'''

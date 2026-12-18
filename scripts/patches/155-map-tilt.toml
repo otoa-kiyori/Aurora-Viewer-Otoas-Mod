@@ -1,0 +1,324 @@
+# The flat world map can be turned and tilted, on a curved ground.
+#
+# Upstream (ui/worldmap/) has the flat map seen from above and, past its
+# widest view, a globe. Added here (files/map-tilt/tilt.rs): on the flat map
+# a side view, turned and tilted about the middle of the screen.
+# - A button in the map window turns it on and off; while on, buttons turn
+#   and tilt it. A right-button drag does the same. Never saved.
+# - The ground is curved with the globe's radius. A drawing effect only:
+#   picking, searching and teleporting work in the same flat coordinates.
+# - Zooming out stops at the flat map's widest view; the globe switch and the
+#   globe itself are unchanged, and there is no side view on the globe.
+# The tilted view shows more ground than the view from above, so it asks for
+# more of the same map tiles (only those on screen).
+#
+# Demo: AURORA_DEMO_MAP=tilt (docs/TESTING.md). Apply or skip the whole file.
+# Stands alone.
+
+[[patch]]
+id = "map-tilt-module"
+why = "the projection, its controls and its test"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+source = "files/map-tilt/tilt.rs"
+
+[[patch]]
+id = "map-tilt-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "mod sky;"
+replace = '''mod sky;
+mod tilt; // aurora-local-patch: map-tilt-mod'''
+
+[[patch]]
+id = "map-tilt-field"
+why = "the turn and tilt, for this session"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "zoom_min: f32,"
+replace = '''zoom_min: f32,
+    tilt: tilt::Angles, // aurora-local-patch: map-tilt-field'''
+
+[[patch]]
+id = "map-tilt-field-init"
+why = "seen from above at first"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "zoom_min: ZOOM_MIN,"
+replace = '''zoom_min: ZOOM_MIN,
+            tilt: Default::default(), // aurora-local-patch: map-tilt-field-init'''
+
+[[patch]]
+id = "map-tilt-zoom-step"
+why = "tilted, the zoom-out button stops at the flat map's widest view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "if self.globe.is_none() && step < 0.0 && "
+replace = '''// aurora-local-patch: map-tilt-zoom-step
+        if self.globe.is_none() && !self.tilted() && step < 0.0 &&'''
+
+[[patch]]
+id = "map-tilt-can-zoom-out"
+why = "and the button is greyed there"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "replace_fn_body"
+fn = "can_zoom_out"
+body = '''
+if self.tilted() {
+    return self.target_zoom > self.zoom_min + 1e-3;
+}
+self.globe.is_none() || self.target_zoom > self.globe_min + 1e-3
+'''
+
+[[patch]]
+id = "map-tilt-wheel"
+why = "tilted, the wheel does not go on to the globe"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "regex"
+pattern = 'if scroll < 0\.0 && self\.globe\.is_none\(\) && self\.target_zoom <= zoom_min \+ 1e-3 && self\.zoom <= zoom_min \+ 0\.01 \{'
+replace = '''// aurora-local-patch: map-tilt-wheel
+                if scroll < 0.0
+                    && self.globe.is_none()
+                    && !self.tilted()
+                    && self.target_zoom <= zoom_min + 1e-3
+                    && self.zoom <= zoom_min + 0.01
+                {'''
+
+[[patch]]
+id = "map-tilt-pivot"
+why = "the zoom keeps the ground under the pointer"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "self.zoom_pivot = resp.hover_pos().map(|m| m - rect.center());"
+replace = '''// aurora-local-patch: map-tilt-pivot
+                self.zoom_pivot = resp.hover_pos().map(|m| self.flatten(m - rect.center()));'''
+
+[[patch]]
+id = "map-tilt-drag"
+why = "the right button turns and tilts; a pan follows the turned ground"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "regex"
+pattern = 'if resp\.dragged\(\) \{(\s+)self\.pan \+= resp\.drag_delta\(\);'
+replace = '''// aurora-local-patch: map-tilt-drag
+            if resp.dragged_by(egui::PointerButton::Secondary) {
+                self.turn_by_drag(resp.drag_delta());
+            } else if resp.dragged() {\g<1>self.pan += self.flatten(resp.drag_delta());'''
+
+[[patch]]
+id = "map-tilt-projection"
+why = "draw through the side view when turned or tilted"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "regex"
+pattern = 'None => \{\s+painter\.rect_filled\(rect, 0\.0, OCEAN\);\s+projection::Projection::Flat\(View::new\(rect\.center\(\) \+ self\.pan, to_global\(world, cam\.pos\), ppm, 0\.0\)\)\s+\}'
+replace = '''// aurora-local-patch: map-tilt-projection
+            None => self.flat_or_tilted(&painter, p, rect, to_global(world, cam.pos), ppm),'''
+
+[[patch]]
+id = "map-tilt-import"
+why = "the flat view is built in the module now"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "use super::minimap::{MapCamera, TRACK_COLOR, View,"
+replace = '''// aurora-local-patch: map-tilt-import
+use super::minimap::{MapCamera, TRACK_COLOR,'''
+
+[[patch]]
+id = "map-tilt-down-region"
+why = "a down region is shaded over its own ground"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "painter.rect_filled(r, 0.0, DOWN_FILL);"
+replace = '''// aurora-local-patch: map-tilt-down-region
+                proj.fill_box(&painter, r, (x0, y0), (x0 + s.size_x as f64, y0 + s.size_y as f64), DOWN_FILL);'''
+
+[[patch]]
+id = "map-tilt-direction"
+why = "our direction and the camera's cone turn with the map"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "let dir = if dir.length() < 1e-3 { glam::Vec2::X } else { dir.normalize() };"
+replace = '''let dir = if dir.length() < 1e-3 { glam::Vec2::X } else { dir.normalize() };
+        let dir = glam::Vec2::from_angle(self.heading()).rotate(dir); // aurora-local-patch: map-tilt-direction'''
+
+[[patch]]
+id = "map-tilt-compass"
+why = "the side-panel map's compass turns too"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "draw_directions(&painter, rect, 0.0);"
+replace = '''draw_directions(&painter, rect, self.heading()); // aurora-local-patch: map-tilt-compass'''
+
+[[patch]]
+id = "map-tilt-compass-full"
+why = "the full map's compass turns too"
+paths = ["crates/aurora-viewer/src/ui/worldmap/overlay.rs"]
+op = "regex"
+pattern = 'super::super::minimap::draw_directions_avoiding\(&ui\.painter\(\)\.with_clip_rect\(map\), map, 0\.0, compass_size, \|label\| \{\s+self\.ov\.rects\.iter\(\)\.any\(\|\(_, panel\)\| panel\.expand\(1\.0\)\.intersects\(label\)\)\s+\}\);'
+replace = '''// aurora-local-patch: map-tilt-compass-full
+        super::super::minimap::draw_directions_avoiding(&ui.painter().with_clip_rect(map), map, self.heading(), compass_size, |label| {
+            self.ov.rects.iter().any(|(_, panel)| panel.expand(1.0).intersects(label))
+        });'''
+
+[[patch]]
+id = "map-tilt-nav"
+why = "the buttons, under home"
+paths = ["crates/aurora-viewer/src/ui/worldmap/overlay.rs"]
+op = "literal"
+find = '''.clicked();
+        self.ov.close(panel);
+        if zin || zout {'''
+replace = '''.clicked();
+        self.tilt_buttons(ui, p, size); // aurora-local-patch: map-tilt-nav
+        self.ov.close(panel);
+        if zin || zout {'''
+
+[[patch]]
+id = "map-tilt-side-panel"
+why = "the buttons in the side panel's legend"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "ui.add_enabled_ui(level <= DRAW_SIMINFO_THRESHOLD, |ui| {"
+replace = '''// aurora-local-patch: map-tilt-side-panel
+        ui.horizontal(|ui| self.tilt_buttons(ui, p, Vec2::splat(ui.spacing().interact_size.y)));
+        ui.add_enabled_ui(level <= DRAW_SIMINFO_THRESHOLD, |ui| {'''
+
+[[patch]]
+id = "map-tilt-enum"
+why = "a third way to draw the map"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = '''Flat(View),
+    Globe(GlobeView),
+}'''
+replace = '''Flat(View),
+    Globe(GlobeView),
+    Tilt(super::tilt::TiltView), // aurora-local-patch: map-tilt-enum
+}
+
+impl Projection {
+    /// A shaded box: `r` is its screen box, the corners global meters.
+    pub fn fill_box(&self, painter: &egui::Painter, r: Rect, lo: (f64, f64), hi: (f64, f64), fill: egui::Color32) {
+        match self {
+            Projection::Tilt(t) => t.fill_box(painter, lo, hi, fill),
+            _ => {
+                painter.rect_filled(r, 0.0, fill);
+            }
+        }
+    }
+}'''
+
+[[patch]]
+id = "map-tilt-to-screen"
+why = "its screen points"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Flat(v) => Some(v.to_screen(x, y)),"
+replace = '''Projection::Flat(v) => Some(v.to_screen(x, y)),
+            Projection::Tilt(t) => t.to_screen(x, y), // aurora-local-patch: map-tilt-to-screen'''
+
+[[patch]]
+id = "map-tilt-to-global"
+why = "picking gives back flat global meters"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Flat(v) => Some(v.to_global(p)),"
+replace = '''Projection::Flat(v) => Some(v.to_global(p)),
+            Projection::Tilt(t) => t.to_global(p), // aurora-local-patch: map-tilt-to-global'''
+
+[[patch]]
+id = "map-tilt-box"
+why = "where a region's name goes"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Flat(v) => Some(Rect::from_two_pos(v.to_screen(x0, y0), v.to_screen(x1, y1))),"
+replace = '''Projection::Flat(v) => Some(Rect::from_two_pos(v.to_screen(x0, y0), v.to_screen(x1, y1))),
+            Projection::Tilt(t) => t.box_rect(x0, y0, x1, y1), // aurora-local-patch: map-tilt-box'''
+
+[[patch]]
+id = "map-tilt-bounds"
+why = "the ground in view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Flat(v) => Some((v.to_global(rect.left_bottom()), v.to_global(rect.right_top()))),"
+replace = '''Projection::Flat(v) => Some((v.to_global(rect.left_bottom()), v.to_global(rect.right_top()))),
+            Projection::Tilt(t) => t.bounds(rect), // aurora-local-patch: map-tilt-bounds'''
+
+[[patch]]
+id = "map-tilt-tile-shows"
+why = "tiles off screen are neither drawn nor downloaded"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Flat(_) => true,"
+replace = '''Projection::Flat(_) => true,
+            Projection::Tilt(t) => t.tile_shows(x, y, size), // aurora-local-patch: map-tilt-tile-shows'''
+
+[[patch]]
+id = "map-tilt-paint"
+why = "its tiles"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Globe(g) => g.paint_tile(painter, tex, x / 256.0, y / 256.0, size / 256.0),"
+replace = '''Projection::Globe(g) => g.paint_tile(painter, tex, x / 256.0, y / 256.0, size / 256.0),
+            Projection::Tilt(t) => t.paint_tile(painter, tex, x, y, size), // aurora-local-patch: map-tilt-paint'''
+
+[[patch]]
+id = "map-tilt-demo"
+why = "AURORA_DEMO_MAP=tilt"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''} else if word == "friend" {'''
+replace = '''} else if word == "tilt" {
+                        // aurora-local-patch: map-tilt-demo
+                        self.worldmap_ui.demo_tilt(&self.egui_ctx, &mut self.map_tiles);
+                    } else if word == "friend" {'''
+
+[[patch]]
+id = "map-tilt-docs"
+why = "the demo word, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "`globe-zoom:<zoom>`, `keep-place`"
+replace = '''`globe-zoom:<zoom>`, `tilt` (local patch set: the map turned and tilted) <!-- // aurora-local-patch: map-tilt-docs -->, `keep-place`'''
+
+[[patch]]
+id = "map-tilt-text-en"
+why = "the buttons (en)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-globe-hint = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-text-en
+ui-worldmap-tilt-hint = 3D view (turn and tilt by dragging with the right button)
+ui-worldmap-turn-left = Turn the map left
+ui-worldmap-turn-right = Turn the map right
+ui-worldmap-tilt-more = Tilt more
+ui-worldmap-tilt-less = Tilt less'''
+
+[[patch]]
+id = "map-tilt-text-fr"
+why = "the buttons (fr)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-globe-hint = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-text-fr
+ui-worldmap-tilt-hint = Vue 3D (tourner et incliner en glissant avec le bouton droit)
+ui-worldmap-turn-left = Tourner la carte vers la gauche
+ui-worldmap-turn-right = Tourner la carte vers la droite
+ui-worldmap-tilt-more = Incliner davantage
+ui-worldmap-tilt-less = Incliner moins'''
+
+[[patch]]
+id = "map-tilt-text-ja"
+why = "the buttons (ja)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-globe-hint = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-text-ja
+ui-worldmap-tilt-hint = 3D表示（右ボタンでドラッグして回転・傾斜）
+ui-worldmap-turn-left = 地図を左に回す
+ui-worldmap-turn-right = 地図を右に回す
+ui-worldmap-tilt-more = 傾きを大きくする
+ui-worldmap-tilt-less = 傾きを小さくする'''

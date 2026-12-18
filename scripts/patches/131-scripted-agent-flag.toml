@@ -1,0 +1,175 @@
+# The grid's word on scripted agents (bots), from the metadata of instant
+# messages: the `MetaData` block of ImprovedInstantMessage (binary LLSD, read
+# as process_improved_im does in llviewermessage.cpp) and the `metadata` of
+# offline messages (LLIMProcessing::requestOfflineMessagesCoro,
+# llimprocessing.cpp). LLIMProcessing::processNewMessage reads
+# `sender.bot` (Firestorm shows nothing for it) and `notice.id` /
+# `notice.data`.
+#
+# - aurora-net/src/scripted_agents.rs: decode, a process-wide store of the
+#   flag per (receiver, sender), capped at 4096 entries, the notices waiting
+#   for their message; memory only, nothing written, nothing sent.
+#   Malformed or oversize metadata is ignored and logged.
+# - world/scripted_agents.rs: `is_bot(world, id)` for the windows (patch
+#   132), and the notice: a resident's message (dialog 0) with the known
+#   notice `bot_warning` reads Firestorm's text (translated, [NAME] from the
+#   notice's data, else the sender's name); an unknown id leaves the message
+#   as it is. The line keeps the sender as its author (Firestorm writes it
+#   from "Second Life"): the message goes on through World::on_im as any
+#   other, blocked residents and friends-only included.
+# - Demo: AURORA_DEMO_BOTS=1 flags a few demo residents.
+#
+# Stands alone. Patch 132-name-marks draws the flag.
+
+[[patch]]
+id = "scripted-agent-flag-net-module"
+why = "decode the IM metadata and keep the bot flag per receiver and sender"
+op = "add_file"
+paths = ["crates/aurora-net/src/scripted_agents.rs"]
+source = "files/scripted-agent-flag/net_scripted_agents.rs"
+
+[[patch]]
+id = "scripted-agent-flag-net-mod"
+why = "the module of the crate"
+paths = ["crates/aurora-net/src/lib.rs"]
+op = "regex"
+pattern = '^pub mod scripts;$'
+replace = '''pub mod scripted_agents; // aurora-local-patch: scripted-agent-flag-net-mod
+\g<0>'''
+
+[[patch]]
+id = "scripted-agent-flag-net-udp"
+why = "note the metadata of an ImprovedInstantMessage before it goes to the world"
+paths = ["crates/aurora-net/src/session.rs"]
+op = "regex"
+pattern = '^([ \t]*)let m: ImprovedInstantMessage = pkt\.decode\(\)\?;$'
+replace = '''\g<0>
+\1crate::scripted_agents::note_udp(&m); // aurora-local-patch: scripted-agent-flag-net-udp'''
+
+[[patch]]
+id = "scripted-agent-flag-net-offline"
+why = "an offline message carries its metadata as LLSD already"
+paths = ["crates/aurora-net/src/offline_im.rs"]
+op = "insert_fn_start"
+fn = "message"
+expect_sig = 'fn message\(m: &Llsd\) -> InstantMessage'
+body = '''
+crate::scripted_agents::note_llsd(m);
+'''
+
+[[patch]]
+id = "scripted-agent-flag-world-module"
+why = "is_bot for the windows and the notice of a conversation"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/world/scripted_agents.rs"]
+source = "files/scripted-agent-flag/world_scripted_agents.rs"
+
+[[patch]]
+id = "scripted-agent-flag-world-mod"
+why = "the module of the world"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "regex"
+pattern = '^pub mod search;$'
+replace = '''pub mod scripted_agents; // aurora-local-patch: scripted-agent-flag-world-mod
+\g<0>'''
+
+[[patch]]
+id = "scripted-agent-flag-on-im"
+why = "a known notice takes the place of the message's text before anything reads it"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "insert_fn_start"
+fn = "on_im"
+expect_sig = 'fn on_im\(&mut self, mut im: InstantMessage\)'
+body = '''
+scripted_agents::apply_notice(self, &mut im);
+'''
+
+[[patch]]
+id = "scripted-agent-flag-demo-module"
+why = "AURORA_DEMO_BOTS: demo residents flagged as scripted agents"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/demo_bots.rs"]
+source = "files/scripted-agent-flag/demo_bots.rs"
+
+[[patch]]
+id = "scripted-agent-flag-demo-mod"
+why = "the demo's module, beside the staff one"
+paths = ["crates/aurora-viewer/src/demo.rs"]
+op = "regex"
+pattern = '^pub mod staff;$'
+replace = '''\g<0>
+// aurora-local-patch: scripted-agent-flag-demo-mod
+/// Demo residents flagged as scripted agents (AURORA_DEMO_BOTS).
+#[path = "demo_bots.rs"]
+pub mod bots;'''
+
+[[patch]]
+id = "scripted-agent-flag-text-en"
+why = "the notice bot_warning (English, Firestorm's strings.xml)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^common-system = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: scripted-agent-flag-text-en
+scripted-agent-bot-warning =
+    You are chatting with a bot, { $name }. Do not share any personal information.
+    Learn more at https://second.life/scripted-agents.'''
+
+[[patch]]
+id = "scripted-agent-flag-text-fr"
+why = "goes with scripted-agent-flag-text-en (French, Firestorm's fr strings.xml)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^common-system = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: scripted-agent-flag-text-fr
+scripted-agent-bot-warning =
+    Vous discutez avec un bot, { $name }. Ne partagez aucune information personnelle.
+    Pour en savoir plus, rendez-vous sur https://second.life/scripted-agents.'''
+
+[[patch]]
+id = "scripted-agent-flag-text-ja"
+why = "goes with scripted-agent-flag-text-en (Japanese; Firestorm's ja drops the word bot, kept here)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^common-system = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: scripted-agent-flag-text-ja
+scripted-agent-bot-warning =
+    ボットの { $name } とチャットしています。個人情報を共有しないでください。
+    詳細は https://second.life/scripted-agents をご覧ください。'''
+
+[[patch]]
+id = "scripted-agent-flag-doc"
+why = "the test variable in the table"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_DEMO_STAFF=1` \|[^\n]*$'
+replace = '''\g<0>
+| `AURORA_DEMO_BOTS=1` | A few demo residents count as scripted agents (bots): the mark after their name <!-- // aurora-local-patch: scripted-agent-flag-doc --> |'''
+
+[[patch]]
+id = "scripted-agent-flag-doc-details"
+why = "the test variable in the details"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^- \*\*`AURORA_DEMO_STAFF`\*\*'
+replace = '''- **`AURORA_DEMO_BOTS`**: a few demo residents count as scripted agents, as
+  if the grid had flagged them in the metadata of an instant message
+  (`world/scripted_agents.rs`, `demo_bots.rs`): the first friend of the
+  buddy list, a resident of People › Near you, and with `AURORA_DEMO_TAGS`
+  Tess, Brume and Sol. Their names carry the robot icon after them in
+  People, the Conversations window and the profile, and their plates the
+  robot badge. With `AURORA_DEMO_STAFF` the friend and Sol are also of the
+  Aurora team: the team's tag comes first, then the robot.
+  <!-- // aurora-local-patch: scripted-agent-flag-doc-details -->
+\g<0>'''
+
+[[patch]]
+id = "scripted-agent-flag-architecture"
+why = "the new modules in the architecture table"
+paths = ["ARCHITECTURE.md"]
+op = "regex"
+pattern = '^\| `aurora-net/src/offline_im\.rs`[^\n]*$'
+replace = '''\g<0>
+| `aurora-net/src/scripted_agents.rs`, `aurora-viewer/src/world/scripted_agents.rs`, `aurora-viewer/src/demo_bots.rs` | Scripted agents (local patch set): the metadata of instant messages (binary LLSD of ImprovedInstantMessage's `MetaData`, an offline message's `metadata`) read for `sender.bot` and `notice`; the flag kept in memory per receiver and sender (capped), `world::scripted_agents::is_bot` for the windows, and the notice `bot_warning` replacing a resident's message text in `World::on_im`; `AURORA_DEMO_BOTS` flags demo residents <!-- // aurora-local-patch: scripted-agent-flag-architecture --> |'''

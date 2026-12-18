@@ -1,0 +1,226 @@
+# The world map's side view shows the land of the regions already visited.
+#
+# Needs 155 (map-tilt): the side view this raises is its file
+# ui/worldmap/tilt.rs, patched here. The heights are upstream's kept ones
+# (far_terrain/heights.rs: the cache's `terrain` folder, filled by Far
+# terrain, and by 153 with it off too); 153 is not needed.
+#
+# - Land stands 1.5 times its true height over Second Life's 20 m sea level,
+#   rising in as a region grows from 16 to 32 points on screen.
+# - Tiles are drawn far to near; picking meets the hill under the pointer and
+#   still gives flat coordinates.
+# - Reads this PC's files only, without stamping their times. Nothing new is
+#   asked of the grid; a region never kept stays flat.
+#
+# Demo: AURORA_DEMO_MAP=tilt has made-up hills. Apply or skip the whole file.
+
+[[patch]]
+id = "map-tilt-heights-store"
+why = "the kept heights, read for the map"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/far_terrain/map_heights.rs"]
+source = "files/map-tilt-heights/map_heights.rs"
+
+[[patch]]
+id = "map-tilt-heights-store-mod"
+why = "declare it"
+paths = ["crates/aurora-viewer/src/far_terrain/mod.rs"]
+op = "literal"
+find = "pub mod objects;"
+replace = '''pub mod map_heights; // aurora-local-patch: map-tilt-heights-store-mod
+pub mod objects;'''
+
+[[patch]]
+id = "map-tilt-heights-module"
+why = "the raised land and picking on it"
+op = "add_dir"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt"]
+source = "files/map-tilt-heights/tilt/"
+
+[[patch]]
+id = "map-tilt-heights-mod"
+why = "declare it"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = '''/// The radius of the globe's ball (`globe.rs`: a quarter turn is 1024'''
+replace = '''// aurora-local-patch: map-tilt-heights-mod
+pub(super) mod relief;
+
+/// The radius of the globe's ball (`globe.rs`: a quarter turn is 1024'''
+
+[[patch]]
+id = "map-tilt-heights-field"
+why = "the view holds the heights in sight"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "bend: f32,"
+replace = '''bend: f32,
+    relief: Option<relief::Relief>, // aurora-local-patch: map-tilt-heights-field'''
+
+[[patch]]
+id = "map-tilt-heights-field-init"
+why = "none until gathered"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "eye: rect.height().max(1.0) * EYE,"
+replace = '''eye: rect.height().max(1.0) * EYE,
+            relief: None, // aurora-local-patch: map-tilt-heights-field-init'''
+
+[[patch]]
+id = "map-tilt-heights-lift"
+why = "a ground point stands on its land"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "let z = -0.5 * self.bend * g.length_sq();"
+replace = '''let z = self.lift(g) - 0.5 * self.bend * g.length_sq(); // aurora-local-patch: map-tilt-heights-lift'''
+
+[[patch]]
+id = "map-tilt-heights-cuts"
+why = "finer tiles while the land is raised"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "let n = ((size as f32 * self.ppm / CUT).ceil() as usize).clamp(1, CUTS);"
+replace = '''// aurora-local-patch: map-tilt-heights-cuts
+        let (cut, cuts) = if self.relief.is_some() { (12.0, 32) } else { (CUT, CUTS) };
+        let n = ((size as f32 * self.ppm / cut).ceil() as usize).clamp(1, cuts);'''
+
+[[patch]]
+id = "map-tilt-heights-order"
+why = "within a tile, far squares first"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "regex"
+pattern = 'for j in 0\.\.n \{\s+for i in 0\.\.n \{\s+let a = j \* row \+ i;'
+replace = '''// aurora-local-patch: map-tilt-heights-order
+        for j in 0..n {
+            let j = if self.yaw.1 >= 0.0 { n - 1 - j } else { j };
+            for i in 0..n {
+                let i = if self.yaw.0 >= 0.0 { n - 1 - i } else { i };
+                let a = j * row + i;'''
+
+[[patch]]
+id = "map-tilt-heights-mut"
+why = "gathering reads ahead"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "pub(super) fn flat_or_tilted(&self,"
+replace = '''// aurora-local-patch: map-tilt-heights-mut
+    pub(super) fn flat_or_tilted(&mut self,'''
+
+[[patch]]
+id = "map-tilt-heights-gather"
+why = "after the sea is painted, the land in sight"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "regex"
+pattern = 'let view = TiltView::new\(rect, flat\.to_global\(rect\.center\(\)\), ppm, self\.tilt\);\s+view\.paint_ground\(painter, OCEAN, p\.raised\);'
+replace = '''// aurora-local-patch: map-tilt-heights-gather
+        let mut view = TiltView::new(rect, flat.to_global(rect.center()), ppm, self.tilt);
+        view.paint_ground(painter, OCEAN, p.raised);
+        view.relief = self.relief.gather(painter.ctx(), &view, rect, ppm);'''
+
+[[patch]]
+id = "map-tilt-heights-demo"
+why = "AURORA_DEMO_MAP=tilt has hills"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "self.tilt = Angles::default().turned(2.0 * STEP, PITCH_MAX);"
+replace = '''self.tilt = Angles::default().turned(2.0 * STEP, PITCH_MAX);
+        self.relief.demo(); // aurora-local-patch: map-tilt-heights-demo'''
+
+[[patch]]
+id = "map-tilt-heights-state"
+why = "what has been read, for this session"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "tilt: tilt::Angles,"
+replace = '''tilt: tilt::Angles,
+    relief: tilt::relief::Source, // aurora-local-patch: map-tilt-heights-state'''
+
+[[patch]]
+id = "map-tilt-heights-state-init"
+why = "nothing read at first"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "tilt: Default::default(),"
+replace = '''tilt: Default::default(),
+            relief: Default::default(), // aurora-local-patch: map-tilt-heights-state-init'''
+
+[[patch]]
+id = "map-tilt-heights-pick"
+why = "a click meets the hill"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "Projection::Tilt(t) => t.to_global(p),"
+replace = '''Projection::Tilt(t) => t.pick(p), /* // aurora-local-patch: map-tilt-heights-pick */'''
+
+[[patch]]
+id = "map-tilt-heights-far"
+why = "what is drawn first"
+paths = ["crates/aurora-viewer/src/ui/worldmap/projection.rs"]
+op = "literal"
+find = "/// A shaded box: `r` is its screen box, the corners global meters."
+replace = '''/// How far from the eye a global position lies, for drawing back to
+    /// front. // aurora-local-patch: map-tilt-heights-far
+    pub fn far(&self, x: f64, y: f64) -> f32 {
+        match self {
+            Projection::Tilt(t) => t.far(x, y),
+            _ => 0.0,
+        }
+    }
+
+    /// A shaded box: `r` is its screen box, the corners global meters.'''
+
+[[patch]]
+id = "map-tilt-heights-tiles"
+why = "tiles far to near on the side view; as before elsewhere"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "replace_fn_body"
+fn = "draw_level"
+body = '''
+let tile_m = 256.0 * (1u32 << (level - 1)) as f64;
+let mut complete = true;
+let x0 = (gmin.0.max(0.0) / tile_m).floor() * tile_m;
+let y0 = (gmin.1.max(0.0) / tile_m).floor() * tile_m;
+let mut shown = Vec::new();
+let mut y = y0;
+while y < gmax.1 {
+    let mut x = x0;
+    while x < gmax.0 {
+        // behind the globe's rim or off screen: neither drawn nor downloaded
+        if proj.tile_shows(x, y, tile_m) {
+            shown.push((x, y));
+        }
+        x += tile_m;
+    }
+    y += tile_m;
+}
+// a hill hides what is behind it (elsewhere all are as far: order kept)
+let far = |t: &(f64, f64)| proj.far(t.0 + tile_m * 0.5, t.1 + tile_m * 0.5);
+shown.sort_by(|a, b| far(b).total_cmp(&far(a)));
+for (x, y) in shown {
+    let (gx, gy) = tile_origin((x / 256.0) as u32, (y / 256.0) as u32, level);
+    match tiles.get(level, gx, gy, load) {
+        Ok(t) => proj.paint_tile(painter, t.id(), x, y, tile_m),
+        Err(missing) => complete &= missing,
+    }
+}
+complete
+'''
+
+[[patch]]
+id = "map-tilt-heights-grid"
+why = "whose kept heights to read"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "self.worldmap_ui.second_life = self.second_life();"
+replace = '''self.worldmap_ui.second_life = self.second_life();
+                // aurora-local-patch: map-tilt-heights-grid
+                self.worldmap_ui.set_relief_grid(self.far_grid().filter(|_| self.in_world()));'''
+
+[[patch]]
+id = "map-tilt-heights-grid-name"
+why = "the map asks the far terrain's name of the grid"
+paths = ["crates/aurora-viewer/src/app/far_terrain.rs"]
+op = "literal"
+find = "fn far_grid(&self) -> Option<String> {"
+replace = '''// aurora-local-patch: map-tilt-heights-grid-name
+    pub(super) fn far_grid(&self) -> Option<String> {'''

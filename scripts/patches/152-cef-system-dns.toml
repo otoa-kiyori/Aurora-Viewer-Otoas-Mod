@@ -1,0 +1,119 @@
+# EXPERIMENT (2026-12-15): the embedded browser (CEF) resolves names through
+# the system resolver instead of its own DNS client.
+#
+# Why: a per-application firewall sees the embedded browser's process connect
+# to an address it cannot tie to a name for that process (the same address is
+# www.youtube-nocookie.com minutes later), holds it behind a prompt, and
+# in-world video stops.
+#
+# How: before a CEF plugin is sent its first message, the viewer merges into
+# `<cache path>cef_cache/<plugin pid>/Local State` (the folder the plugin
+# makes root_cache_path, media_plugin_cef.cpp):
+#   async_dns.enabled = false
+#   async_dns.additional_dns_query_types_enabled = false
+#   dns_over_https.mode = "off"
+# Every other key is kept; a file that cannot be read or parsed is left
+# alone. One variable at a time: QUIC and network prediction are not touched.
+#
+# UNVERIFIED: the Chromium keys, and that this CEF build reads Local State
+# there, are not confirmed by any code or fixture here. An in-world run behind
+# that firewall is the test.
+#
+# Off for one launch: AURORA_CEF_SYSTEM_DNS=0 (no saved setting). A kept
+# site profile (76) seeded earlier keeps the values: compare on a site that
+# is not kept, whose folder is new each time.
+#
+# Stands alone: no step needs 76 or 77. The seeding runs at the plugin's
+# first flush of messages, so after 76 has moved a kept profile into place
+# (seeding earlier would make it drop that profile as an older copy).
+
+[[patch]]
+id = "cef-system-dns-module"
+why = "the merge into Local State, its off switch and its test"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/media/system_dns.rs"]
+source = "files/cef-system-dns/system_dns.rs"
+
+[[patch]]
+id = "cef-system-dns-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/media/mod.rs"]
+op = "literal"
+find = "mod update;"
+replace = '''pub mod system_dns; // aurora-local-patch: cef-system-dns-mod
+mod update;'''
+
+[[patch]]
+id = "cef-system-dns-register"
+why = "register it at start, before any browser"
+paths = ["crates/aurora-viewer/src/main.rs"]
+op = "literal"
+find = "media::cef_cache::set_aside(&browser_cache);"
+replace = '''// aurora-local-patch: cef-system-dns-register
+    media::system_dns::register();
+    media::cef_cache::set_aside(&browser_cache);'''
+
+[[patch]]
+id = "cef-system-dns-hook"
+why = "the media crate calls back with the browser's folder (it has no JSON of its own)"
+paths = ["crates/aurora-media/src/media.rs"]
+op = "literal"
+find = "impl MediaPlugin {"
+replace = '''// aurora-local-patch: cef-system-dns-hook
+/// Called with a browser's own folder before the browser starts.
+pub static BROWSER_FOLDER_SEED: std::sync::OnceLock<fn(&std::path::Path)> = std::sync::OnceLock::new();
+
+impl MediaPlugin {'''
+
+[[patch]]
+id = "cef-system-dns-field"
+why = "the folder, until it is seeded"
+paths = ["crates/aurora-media/src/media.rs"]
+op = "literal"
+find = '''pub struct MediaPlugin {
+    process: PluginProcess,'''
+replace = '''pub struct MediaPlugin {
+    // aurora-local-patch: cef-system-dns-field
+    /// A browser's folder, until `BROWSER_FOLDER_SEED` has had it.
+    seed_root: Option<std::path::PathBuf>,
+    process: PluginProcess,'''
+
+[[patch]]
+id = "cef-system-dns-root"
+why = "where the plugin will put its root cache: cef_cache/<its pid> under the path it is sent"
+paths = ["crates/aurora-media/src/media.rs"]
+op = "literal"
+find = '''let mut m = MediaPlugin {
+            process,'''
+replace = '''let mut m = MediaPlugin {
+            // aurora-local-patch: cef-system-dns-root
+            seed_root: (plugin == "media_plugin_cef")
+                .then(|| process.pid())
+                .flatten()
+                .map(|pid| std::path::Path::new(&cache_path).join("cef_cache").join(pid.to_string())),
+            process,'''
+
+[[patch]]
+id = "cef-system-dns-seed"
+why = "seed before the first message reaches the plugin"
+paths = ["crates/aurora-media/src/media.rs"]
+op = "literal"
+find = "while let Some(m) = self.queue.pop_front() {"
+replace = '''// aurora-local-patch: cef-system-dns-seed
+            // before the plugin reads its first settings, so before CEF
+            // starts
+            if let Some(root) = self.seed_root.take()
+                && let Some(seed) = BROWSER_FOLDER_SEED.get()
+            {
+                seed(&root);
+            }
+            while let Some(m) = self.queue.pop_front() {'''
+
+[[patch]]
+id = "cef-system-dns-docs"
+why = "the launch variable, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_MEDIA_PACK_FEED=[^\n]*$'
+replace = '''\g<0>
+| `AURORA_CEF_SYSTEM_DNS=0` | The embedded browser keeps its own DNS client (local patch set; a kept site's profile keeps what was set before) <!-- // aurora-local-patch: cef-system-dns-docs --> |'''

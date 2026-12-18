@@ -1,0 +1,62 @@
+# People as small standing figures on the tilted world map.
+#
+# Upstream (ui/worldmap/mod.rs) shows others as stacked dots from the map
+# server's head counts (a place and a number, no height), and ourselves as an
+# arrow along the camera (a dot in the Legacy style). Added here
+# (files/map-tilt-figures/tilt_figures.rs), in the tilted view only:
+# - For the connected regions, one figure per person of their coarse
+#   locations, standing on the land (who flies or is in a skybox stands on the
+#   ground below). Far regions keep the dots.
+# - Ourselves: a figure in the accent color whose nose shows where the avatar
+#   faces. It replaces the arrow there; the camera's cone is unchanged.
+# - No names, no ids. Under @showminimap or @shownearby no figures: the dots
+#   and, for ourselves, the figure remain. The mini-map itself only closes
+#   under @showminimap (app/rlva.rs); this is the rule of the contact markers
+#   (ui/contact_markers.rs), the stricter of the two.
+# The flat map is unchanged. Nothing new is asked of the grid.
+#
+# Needs 155-map-tilt: it adds to 155's tilted projection (the module in its
+# tilt.rs, its view and its point on the screen). Apply or skip the whole file.
+
+[[patch]]
+id = "map-tilt-figures-module"
+why = "the figures"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_figures.rs"]
+source = "files/map-tilt-figures/tilt_figures.rs"
+
+[[patch]]
+id = "map-tilt-figures-mod"
+why = "a part of the tilted view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = '''/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+replace = '''#[path = "tilt_figures.rs"]
+mod figures; // aurora-local-patch: map-tilt-figures-mod
+
+/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+
+[[patch]]
+id = "map-tilt-figures-people"
+why = "near regions as figures, their head counts left out"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = '''let col = super::colors::c(k.map_other);
+            for key in &visible {'''
+replace = '''let col = super::colors::c(k.map_other);
+            // aurora-local-patch: map-tilt-figures-people
+            let figures = proj.people_figures(&painter, world, col);
+            for key in visible.iter().filter(|&key| !figures.contains(key)) {'''
+
+[[patch]]
+id = "map-tilt-figures-self"
+why = "ourselves as the figure with a nose"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = '''if aurora && rect.shrink(2.0).contains(sp) {
+                draw_heading('''
+replace = '''// aurora-local-patch: map-tilt-figures-self
+            if matches!(proj, projection::Projection::Tilt(_)) && rect.shrink(2.0).contains(sp) {
+                proj.own_figure(&painter, p, me, world.agent.yaw);
+            } else if aurora && rect.shrink(2.0).contains(sp) {
+                draw_heading('''

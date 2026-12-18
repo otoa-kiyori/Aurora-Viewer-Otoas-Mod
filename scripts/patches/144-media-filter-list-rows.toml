@@ -1,0 +1,108 @@
+# The media filter's list: each site's "Allowed / Blocked" can be changed
+# again, shows its own answer, and no longer moves with the other rows.
+#
+# What was wrong (upstream's window, Preferences > Sound and voice > Media,
+# ui/media_filter.rs `list`; still so in v0.9.15-beta.20261212.1 + 19): each
+# row draws its answer with `widgets::segmented`, which names its two click
+# areas and its sliding lit face from the scope of the `Ui` it is drawn in.
+# The rows are sibling `ui.horizontal`s, and siblings share their scope
+# (egui: "sibling Uis share the same scope unless given different salts"),
+# so every row's control had the same ids:
+# - a click was answered for the area drawn last under that id: on most
+#   rows it did nothing, and where it was taken every row reported it;
+# - the lit face's place is one animated value per id: all the rows shared
+#   it, so with different answers in the list the face stood on the wrong
+#   one or between the two, and all the rows' faces moved together.
+# Nothing was wrong under the window: a rule set through `Edit::Set` is
+# saved (`MediaFilter::set`) and the filter reads the list at every frame
+# for whatever wants to load (media/update.rs `apply_filter`,
+# app/parcel_music.rs `target`), so a site set to Blocked stops and stays
+# refused. The window simply never sent the change.
+#
+# The fix: each row gets a scope of its own, by its rule's pattern (unique
+# in the list: `MediaFilter::put` keeps one rule a pattern). One call
+# around the row; the control, the rules and the file are upstream's.
+#
+# Same as the reference viewers' list in what it does: Firestorm's media
+# lists (floatermedialists.cpp) keep a site in one of two lists and the
+# filter goes by them (llviewerparcelmedia.cpp filterMediaUrl); changing an
+# answer in place, without removing and adding the site, is upstream's.
+#
+# Tests (files/media-filter-list-rows/rows_tests.rs): a click on each row's
+# other answer asks for that row's rule alone, the filter then allows or
+# refuses that site and leaves the others; a click on the answer a row has
+# changes nothing; each row's lit face is on its own answer.
+#
+# Needs no other patch. Apply or skip the whole file. To drop when upstream
+# gives the rows their own scope (or `segmented` an id of its own).
+
+[[patch]]
+id = "media-filter-list-rows"
+why = "each row of the list in a scope of its own, so its answer's control has ids and a lit face of its own"
+paths = ["crates/aurora-viewer/src/ui/media_filter.rs"]
+op = "literal"
+find = """                for rule in rules {
+                    ui.horizontal(|ui| {
+                        if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-options-media-filter-remove"), true) {
+                            edits.push(Edit::Remove(rule.pattern.clone()));
+                        }
+                        let mut i = usize::from(rule.action == Action::Deny);
+                        if widgets::segmented(ui, p, &mut i, &options) {
+                            let action = if i == 0 { Action::Allow } else { Action::Deny };
+                            edits.push(Edit::Set(rule.pattern.clone(), action));
+                        }
+                        let room = ui.available_width();
+                        ui.add(widgets::elided_label(
+                            ui,
+                            RichText::new(&rule.pattern).size(12.5).color(p.ink),
+                            room,
+                        ));
+                    });
+                }"""
+replace = """for rule in rules {
+                    // aurora-local-patch: media-filter-list-rows
+                    // (a scope a row: sibling rows share theirs, and with it
+                    // the ids `segmented` gives its click areas and its lit
+                    // face; a click then reached no row or all of them, and
+                    // every row's face stood at one shared place)
+                    ui.push_id(("media-filter-rule", &rule.pattern), |ui| {
+                        ui.horizontal(|ui| {
+                            if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-options-media-filter-remove"), true) {
+                                edits.push(Edit::Remove(rule.pattern.clone()));
+                            }
+                            let mut i = usize::from(rule.action == Action::Deny);
+                            if widgets::segmented(ui, p, &mut i, &options) {
+                                let action = if i == 0 { Action::Allow } else { Action::Deny };
+                                edits.push(Edit::Set(rule.pattern.clone(), action));
+                            }
+                            let room = ui.available_width();
+                            ui.add(widgets::elided_label(
+                                ui,
+                                RichText::new(&rule.pattern).size(12.5).color(p.ink),
+                                room,
+                            ));
+                        });
+                    });
+                }"""
+
+[[patch]]
+id = "media-filter-list-rows-tests"
+why = "its tests: each row answers its own click, the filter goes by the changed rule, each row marks its own answer"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/media_filter_rows_tests.rs"]
+source = "files/media-filter-list-rows/rows_tests.rs"
+
+[[patch]]
+id = "media-filter-list-rows-tests-mod"
+why = "goes with media-filter-list-rows-tests: the module"
+paths = ["crates/aurora-viewer/src/ui/media_filter.rs"]
+op = "literal"
+find = """/// The height of the preferences' list before it scrolls.
+const LIST_H: f32 = 180.0;"""
+replace = """// aurora-local-patch: media-filter-list-rows-tests-mod
+#[cfg(test)]
+#[path = "media_filter_rows_tests.rs"]
+mod rows_tests;
+
+/// The height of the preferences' list before it scrolls.
+const LIST_H: f32 = 180.0;"""
