@@ -1,0 +1,325 @@
+# The media plugins pack in one folder, `current` (2026-12-24).
+#
+# Why: a per-application firewall identifies the plugin programs (SLPlugin,
+# dullahan_host) by their real path. Upstream names the pack's folder by its
+# number, so every new pack changed both paths and broke the user's rules.
+#
+# How: the pack is installed in `<media-plugins>/current`, locked by
+# `.in-use-current`. A numbered folder left by an earlier viewer is renamed to
+# `current` (no download), unless a viewer still uses it. The pack's number
+# stays recorded inside (manifest, archive.sha256). Download, size and SHA-256,
+# unzip, completeness check, permissions and release tags are upstream's.
+# Before a download, an install that could not be put in place (`current` or a
+# numbered folder in use) answers "busy", which is tried again without
+# downloading. A replaced pack is deleted, as upstream deletes an older one:
+# no copy of the previous pack is kept.
+#
+# The logic is in its own module (files/media-pack-fixed-folder/); the other
+# steps are its hooks, the upstream tests that named a numbered folder, and
+# one new test.
+#
+# Stands alone: needs no other patch.
+
+[[patch]]
+id = "media-pack-fixed-folder-module"
+why = "the folder's name, the take-over of a numbered folder, and whether an install could be put in place"
+op = "add_file"
+paths = ["crates/aurora-updater/src/media_pack_folder.rs"]
+source = "files/media-pack-fixed-folder/media_pack_folder.rs"
+
+[[patch]]
+id = "media-pack-fixed-folder-mod"
+why = "declare the module (the viewer reads the folder's name)"
+paths = ["crates/aurora-updater/src/lib.rs"]
+op = "literal"
+find = "pub mod media_pack;"
+replace = '''pub mod media_pack;
+pub mod media_pack_folder; // aurora-local-patch: media-pack-fixed-folder-mod'''
+
+[[patch]]
+id = "media-pack-fixed-folder-use"
+why = "what the installer calls"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+find = "use crate::{"
+replace = '''// aurora-local-patch: media-pack-fixed-folder-use
+use crate::media_pack_folder::{CURRENT, blocked, take_over};
+
+use crate::{'''
+
+[[patch]]
+id = "media-pack-fixed-folder-claim"
+why = "the module claims folders with the installer's own lock"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+find = "fn claim(root: &Path, version: &str) -> Option<Locked> {"
+replace = '''// aurora-local-patch: media-pack-fixed-folder-claim
+// (`version` is the folder's name: `current`, or a number)
+pub(crate) fn claim(root: &Path, version: &str) -> Option<Locked> {'''
+
+[[patch]]
+id = "media-pack-fixed-folder-installed"
+why = "looked for in `current`, after a numbered folder was taken over"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "replace_fn_body"
+fn = "installed"
+expect_sig = 'pub fn installed\(root: &Path, pack: &Pack\) -> Option<PathBuf>'
+body = '''
+take_over(root);
+let held = holds(root, CURRENT);
+// locked before the check: a pack being replaced is never found half-way
+if !hold(root, CURRENT) {
+    return None;
+}
+let dir = root.join(CURRENT);
+if pack.complete(&dir) {
+    return Some(dir);
+}
+// a damaged pack or another one: kept, it would stop another viewer from
+// replacing a folder this one never uses
+if !held {
+    release(root, CURRENT);
+}
+None
+'''
+
+[[patch]]
+id = "media-pack-fixed-folder-busy"
+why = "no download that could not be put in place: each retry would download it again"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+fn = "install"
+find = '''
+    if let Some(dir) = installed(root, pack) {
+        return Ok(dir);
+    }
+'''
+replace = '''if let Some(dir) = installed(root, pack) {
+        return Ok(dir);
+    }
+    // aurora-local-patch: media-pack-fixed-folder-busy
+    // before any download: a folder a viewer still uses could not be replaced
+    // afterwards, and every retry would download the pack again
+    if blocked(root) {
+        return Err(failure(Failure::Busy, anyhow::anyhow!("the media plugins to replace are in use")));
+    }'''
+
+[[patch]]
+id = "media-pack-fixed-folder-swap"
+why = "the downloaded pack replaces `current`"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+fn = "install"
+find = '''
+        let dir = root.join(pack.version);
+        if dir.exists() {
+            // not this pack (`installed` was checked): another build of the
+            // same version, or a damaged folder. Renamed first, so that
+            // plugins still running keep every file or lose none.
+            let _in_use = claim(&root, pack.version).context("the media plugins to replace are in use")?;
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-swap
+        let dir = root.join(CURRENT);
+        if dir.exists() {
+            // not this pack (`installed` was checked): another one, or a
+            // damaged folder. Renamed first, so that plugins still running
+            // keep every file or lose none.
+            let _in_use = claim(&root, CURRENT).context("the media plugins to replace are in use")?;'''
+
+[[patch]]
+id = "media-pack-fixed-folder-hold"
+why = "the pack just put in place is marked in use under the folder's name"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+fn = "install"
+find = "if !hold(&root, pack.version) {"
+replace = '''// aurora-local-patch: media-pack-fixed-folder-hold
+        if !hold(&root, CURRENT) {'''
+
+[[patch]]
+id = "media-pack-fixed-folder-unit-test"
+why = "upstream's test of a damaged pack names the folder the pack is now looked for in"
+paths = ["crates/aurora-updater/src/media_pack.rs"]
+op = "literal"
+fn = "a_damaged_pack_found_at_start_is_not_held"
+find = '''
+        fs::create_dir_all(root.join("4/llplugin")).expect("damaged pack");
+        assert!(installed(&root, &PACK_4).is_none());
+        let other = open_in_use(&in_use_path(&root, "4")).expect("lock file");
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-unit-test
+        fs::create_dir_all(root.join("current/llplugin")).expect("damaged pack");
+        assert!(installed(&root, &PACK_4).is_none());
+        let other = open_in_use(&in_use_path(&root, "current")).expect("lock file");'''
+
+[[patch]]
+id = "media-pack-fixed-folder-consent"
+why = "a pack in `current` was downloaded too: the user is not asked again"
+paths = ["crates/aurora-viewer/src/media/pack.rs"]
+op = "replace_fn_body"
+fn = "any_pack_installed"
+expect_sig = 'fn any_pack_installed\(root: &Path\) -> bool'
+body = '''
+std::fs::read_dir(root).is_ok_and(|entries| {
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pack = name == aurora_updater::media_pack_folder::CURRENT || name.parse::<u32>().is_ok();
+        pack && e.path().is_dir()
+    })
+})
+'''
+
+[[patch]]
+id = "media-pack-fixed-folder-consent-doc"
+why = "goes with media-pack-fixed-folder-consent"
+paths = ["crates/aurora-viewer/src/media/pack.rs"]
+op = "literal"
+find = '''
+/// A pack of any version was installed under `root` (its folder is named by
+/// its version number): it was downloaded before the card asked.
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-consent-doc
+/// A pack of any version was installed under `root` (in `current`, or in a
+/// folder named by its number): it was downloaded before the card asked.'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-installed"
+why = "upstream's test: the pack is installed in `current`"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+fn = "media_pack_installs_once_and_replaces_what_older_viewers_left"
+find = '''
+    assert_eq!(dir, root.join("2"));
+    assert_eq!(media_pack::installed(&root, &pack), Some(root.join("2")));
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-test-installed
+    assert_eq!(dir, root.join("current"));
+    assert_eq!(media_pack::installed(&root, &pack), Some(root.join("current")));'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-offline"
+why = "goes with media-pack-fixed-folder-test-installed"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+fn = "media_pack_installs_once_and_replaces_what_older_viewers_left"
+find = '''
+        .expect("already installed"),
+        root.join("2")
+'''
+replace = '''.expect("already installed"),
+        // aurora-local-patch: media-pack-fixed-folder-test-offline
+        root.join("current")'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-rebuilt"
+why = "goes with media-pack-fixed-folder-test-installed"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+fn = "media_pack_installs_once_and_replaces_what_older_viewers_left"
+find = '''
+    assert_eq!(media_pack::installed(&root, &rebuilt_pack), Some(root.join("2")));
+    assert!(media_pack::installed(&root, &pack).is_none());
+    assert_eq!(
+        fs::read(root.join(os("2/llplugin/SLPlugin.exe"))).expect("launcher"),
+        b"launcher built again"
+    );
+    assert!(!root.join("2/llplugin/locales").exists(), "nothing of the replaced folder is left");
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-test-rebuilt
+    assert_eq!(media_pack::installed(&root, &rebuilt_pack), Some(root.join("current")));
+    assert!(media_pack::installed(&root, &pack).is_none());
+    assert_eq!(
+        fs::read(root.join(os("current/llplugin/SLPlugin.exe"))).expect("launcher"),
+        b"launcher built again"
+    );
+    assert!(
+        !root.join("current/llplugin/locales").exists(),
+        "nothing of the replaced folder is left"
+    );'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-running"
+why = "upstream's test: the pack a running viewer holds is `current`, and the refusal is now Busy, given before the download (it was Package, after it)"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+fn = "media_pack_of_a_running_viewer_stays_whole"
+find = '''
+    let damaged = root.join(os("2/llplugin/SLPlugin.exe"));
+    fs::create_dir_all(damaged.parent().expect("folder")).expect("damaged pack");
+    fs::write(&damaged, b"damaged").expect("damaged pack");
+    let in_use = |version: &str| {
+        let file = fs::File::create(root.join(format!(".in-use-{version}"))).expect("lock file");
+        file.try_lock_shared().expect("running viewer");
+        file
+    };
+    let (older_viewer, same_viewer) = (in_use("1"), in_use("2"));
+    let server = Server::new(HashMap::from([(pack_route(), bytes)]));
+    let outcome = run(media_pack::install(&server.source(), &pack, &root, &Cancel::default(), |_| {}));
+    assert!(matches!(outcome, Err(Failure::Package)), "install outcome: {outcome:?}");
+'''
+replace = '''// aurora-local-patch: media-pack-fixed-folder-test-running
+    let damaged = root.join(os("current/llplugin/SLPlugin.exe"));
+    fs::create_dir_all(damaged.parent().expect("folder")).expect("damaged pack");
+    fs::write(&damaged, b"damaged").expect("damaged pack");
+    let in_use = |version: &str| {
+        let file = fs::File::create(root.join(format!(".in-use-{version}"))).expect("lock file");
+        file.try_lock_shared().expect("running viewer");
+        file
+    };
+    let (older_viewer, same_viewer) = (in_use("1"), in_use("current"));
+    let server = Server::new(HashMap::from([(pack_route(), bytes)]));
+    let outcome = run(media_pack::install(&server.source(), &pack, &root, &Cancel::default(), |_| {}));
+    assert!(matches!(outcome, Err(Failure::Busy)), "install outcome: {outcome:?}");'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-refused"
+why = "upstream's test: a refused archive leaves no `current`"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+fn = "media_pack_is_refused_when_altered_incomplete_or_being_installed"
+find = 'assert!(!root.join("2").exists());'
+replace = '''// aurora-local-patch: media-pack-fixed-folder-test-refused
+        assert!(!root.join("current").exists());'''
+
+[[patch]]
+id = "media-pack-fixed-folder-test-take-over"
+why = "a numbered folder is taken over without a download, and left alone while a viewer uses it"
+paths = ["crates/aurora-updater/tests/updates.rs"]
+op = "literal"
+find = "/// A key the test releases are signed with (`seed` tells them apart)."
+replace = '''// aurora-local-patch: media-pack-fixed-folder-test-take-over
+/// A folder an earlier viewer named by the pack's number becomes `current`
+/// with no download, unless a viewer still uses it.
+#[test]
+fn media_pack_in_a_numbered_folder_is_taken_over_without_a_download() {
+    let bytes = pack_zip(true);
+    let pack = pack(&bytes, digest(&bytes));
+    let server = Server::new(HashMap::from([(pack_route(), bytes)]));
+    let temp = Temp::new();
+    let made = temp.0.join("made");
+    let dir = run(media_pack::install(&server.source(), &pack, &made, &Cancel::default(), |_| {})).expect("installed pack");
+    drop(server);
+    let root = temp.0.join("media-plugins");
+    fs::create_dir_all(&root).expect("root");
+    fs::rename(dir, root.join("2")).expect("numbered pack");
+    let viewer = fs::File::create(root.join(".in-use-2")).expect("lock file");
+    viewer.try_lock_shared().expect("running viewer");
+    assert!(media_pack::installed(&root, &pack).is_none());
+    let offline = Source::local("http://127.0.0.1:9/releases").expect("feed");
+    let outcome = run(media_pack::install(&offline, &pack, &root, &Cancel::default(), |_| {}));
+    assert!(matches!(outcome, Err(Failure::Busy)), "install outcome: {outcome:?}");
+    assert!(root.join("2").is_dir() && !root.join("current").exists(), "left alone");
+    drop(viewer);
+    assert_eq!(media_pack::installed(&root, &pack), Some(root.join("current")));
+    assert!(!root.join("2").exists());
+}
+
+/// A key the test releases are signed with (`seed` tells them apart).'''
+
+[[patch]]
+id = "media-pack-fixed-folder-docs"
+why = "the testing guide names the folder"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = 'data\media-plugins\<n>`;'
+replace = 'data\media-plugins\current`; <!-- // aurora-local-patch: media-pack-fixed-folder-docs -->'

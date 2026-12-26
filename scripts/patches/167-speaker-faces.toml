@@ -1,0 +1,257 @@
+# Speaker faces: who speaks, at a glance (2026-12-25).
+#
+# Why: when someone speaks, the only way to see who is to find them in the
+# world and move the camera to them.
+#
+# What: a column of small live pictures at the right of the world view, one
+# per nearby resident speaking in voice (until 3 s after they stop), typing,
+# or whose line just arrived in nearby chat (2 s and 60 ms a character,
+# between 3 and 12 s). Head and upper shoulders, from the front, the name
+# below. Preferences › Chat › Nearby chat › Speaker faces: 0 to 6, 3 by
+# default. No tile for objects, ourselves, IM or group chat, a blocked
+# resident, a name RLVa hides, or an avatar not drawn in full.
+#
+# How: each tile is Inspect's 3D stage pointed at that avatar (no renderer
+# change), framed on the head joint. The camera stands on the average of the
+# chest's, the neck's and the head's front (the head's alone when lying), with
+# the world's up, following over a quarter of a second. At most two tiles are
+# drawn again in a frame, each about 18 times a second, and only when
+# something moved. Aurora's own design: no reference viewer was followed.
+#
+# The tiles, their tests and the gate in the scene are in their own files
+# (files/speaker-faces/); the other steps are hooks. Demo:
+# AURORA_DEMO_SPEAKERS=1.
+#
+# Stands alone: needs no other patch.
+
+# ---------------------------------------------------------------- new files
+
+[[patch]]
+id = "speaker-faces-app"
+why = "the tiles: who is heard, their stages, the camera and the column"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/app/speaker_faces.rs"]
+source = "files/speaker-faces/speaker_faces.rs"
+
+[[patch]]
+id = "speaker-faces-board"
+why = "who has a tile and until when, pure, with its two tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/app/speaker_faces_board.rs"]
+source = "files/speaker-faces/board.rs"
+
+[[patch]]
+id = "speaker-faces-drawn"
+why = "whether the world draws an avatar in full"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/speaker_faces_drawn.rs"]
+source = "files/speaker-faces/drawn.rs"
+
+[[patch]]
+id = "speaker-faces-drawn-mod"
+why = "declare it"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = "pub mod sounds;"
+replace = '''pub mod sounds;
+mod speaker_faces_drawn; // aurora-local-patch: speaker-faces-drawn-mod'''
+
+# -------------------------------------------------------------------- app
+
+[[patch]]
+id = "speaker-faces-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "mod sound_explorer;"
+replace = '''mod sound_explorer;
+mod speaker_faces; // aurora-local-patch: speaker-faces-mod
+mod speaker_faces_board; // aurora-local-patch: speaker-faces-mod'''
+
+[[patch]]
+id = "speaker-faces-field"
+why = "the tiles of the session"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "voice_tags: ui::voice_tag::VoiceTags,"
+replace = '''voice_tags: ui::voice_tag::VoiceTags,
+    // aurora-local-patch: speaker-faces-field
+    speaker_faces: speaker_faces::SpeakerFaces,'''
+
+[[patch]]
+id = "speaker-faces-new"
+why = "goes with speaker-faces-field"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "voice_tags: Default::default(),"
+replace = '''voice_tags: Default::default(),
+            // aurora-local-patch: speaker-faces-new
+            speaker_faces: Default::default(),'''
+
+[[patch]]
+id = "speaker-faces-frame"
+why = "who speaks, from the frame's voice levels and the world's chat, then the column"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "self.voice_gesticulate(voice_counts.then(|| voice_levels.get(&me).copied()).flatten());"
+replace = '''self.voice_gesticulate(voice_counts.then(|| voice_levels.get(&me).copied()).flatten());
+                // aurora-local-patch: speaker-faces-frame
+                self.speaker_faces_frame(&ctx, &p, &voice_levels);'''
+
+# ------------------------------------------------------------------ world
+
+[[patch]]
+id = "speaker-faces-lines"
+why = "the nearby lines of residents that reached the chat"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = "pub last_speaker: Option<Uuid>,"
+replace = '''pub last_speaker: Option<Uuid>,
+    // aurora-local-patch: speaker-faces-lines
+    /// Residents' nearby lines not yet taken by the speaker faces, with
+    /// their length in characters.
+    pub heard_lines: Vec<(Uuid, usize)>,'''
+
+[[patch]]
+id = "speaker-faces-lines-new"
+why = "goes with speaker-faces-lines"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = "last_speaker: None,"
+replace = '''last_speaker: None,
+            // aurora-local-patch: speaker-faces-lines-new
+            heard_lines: Vec::new(),'''
+
+[[patch]]
+id = "speaker-faces-lines-note"
+why = "after the block, spam and RLVa filters"
+paths = ["crates/aurora-viewer/src/world/mod.rs"]
+op = "literal"
+find = "self.nearby_news |= matches!(kind, ChatKind::Local(_));"
+replace = '''self.nearby_news |= matches!(kind, ChatKind::Local(_));
+        // aurora-local-patch: speaker-faces-lines-note
+        if matches!(kind, ChatKind::Local(_)) && !self.status.dnd && self.heard_lines.len() < 32 {
+            self.heard_lines.push((c.source_id, c.message.chars().count()));
+        }'''
+
+# --------------------------------------------------------------- settings
+
+[[patch]]
+id = "speaker-faces-setting"
+why = "how many tiles at most"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "pub send_typing_state: bool,"
+replace = '''pub send_typing_state: bool,
+    // aurora-local-patch: speaker-faces-setting
+    /// Preferences › Chat › Speaker faces: at most this many, 0 for none.
+    pub speaker_faces: u8,'''
+
+[[patch]]
+id = "speaker-faces-default"
+why = "3 until changed"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "send_typing_state: true,"
+replace = '''send_typing_state: true,
+            speaker_faces: 3, // aurora-local-patch: speaker-faces-default'''
+
+[[patch]]
+id = "speaker-faces-sanitize"
+why = "bounded on load"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "self.chat_bubble_opacity = if self.chat_bubble_opacity.is_finite() {"
+replace = '''self.speaker_faces = self.speaker_faces.min(6); // aurora-local-patch: speaker-faces-sanitize
+        self.chat_bubble_opacity = if self.chat_bubble_opacity.is_finite() {'''
+
+# ------------------------------------------------------------------- page
+
+[[patch]]
+id = "speaker-faces-row"
+why = "the slider, in the Nearby chat group, under Show time"
+paths = ["crates/aurora-viewer/src/ui/options/pages/chat.rs"]
+op = "literal"
+find = "&field!(chat_timestamps_nearby));"
+replace = '''&field!(chat_timestamps_nearby));
+                // aurora-local-patch: speaker-faces-row
+                cx.row(
+                    tr!("ui-options-speaker-faces"),
+                    tr!("ui-options-speaker-faces-hint"),
+                    &field!(speaker_faces),
+                    |ui, s| {
+                        ui.spacing_mut().slider_width = super::super::SLIDER_W;
+                        ui.add(crate::ui::widgets::restricted_number(
+                            egui::Slider::new(&mut s.speaker_faces, 0..=6).trailing_fill(true),
+                            crate::ui::widgets::TextPolicy::Decimal,
+                        ))
+                        .changed()
+                    },
+                );'''
+
+[[patch]]
+id = "speaker-faces-options-list"
+why = "the setting is on a page (the Options tests' list of shown settings)"
+paths = ["crates/aurora-viewer/src/ui/options/tests.rs"]
+op = "literal"
+find = '''"send_typing_state",'''
+replace = '''"send_typing_state",
+    "speaker_faces", // aurora-local-patch: speaker-faces-options-list'''
+
+# ------------------------------------------------------------------ texts
+
+[[patch]]
+id = "speaker-faces-en"
+why = "English"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-options-show-time = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: speaker-faces-en
+ui-options-speaker-faces = Speaker faces
+ui-options-speaker-faces-hint = Small live pictures of who speaks or writes nearby, at most this many (0: none)'''
+
+[[patch]]
+id = "speaker-faces-fr"
+why = "French"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-options-show-time = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: speaker-faces-fr
+ui-options-speaker-faces = Visages des interlocuteurs
+ui-options-speaker-faces-hint = Petites images en direct de ceux qui parlent ou écrivent à proximité, au plus ce nombre (0 : aucune)'''
+
+[[patch]]
+id = "speaker-faces-ja"
+why = "Japanese"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-options-show-time = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: speaker-faces-ja
+ui-options-speaker-faces = 話者の顔
+ui-options-speaker-faces-hint = 近くで話している人や入力している人の顔を小さくライブ表示します（最大数、0 で非表示）'''
+
+# ------------------------------------------------------------------- demo
+
+[[patch]]
+id = "speaker-faces-demo-unblocked"
+why = "the demo blocks its only other avatar, who then has no tile: lifted for this run, as other fixtures do"
+paths = ["crates/aurora-viewer/src/demo.rs"]
+op = "literal"
+find = 'std::env::var_os("AURORA_DEMO_FRIENDS_ONLY").is_some()'
+replace = '''std::env::var_os("AURORA_DEMO_FRIENDS_ONLY").is_some()
+                // aurora-local-patch: speaker-faces-demo-unblocked
+                || std::env::var_os("AURORA_DEMO_SPEAKERS").is_some()'''
+
+# ------------------------------------------------------------------- docs
+
+[[patch]]
+id = "speaker-faces-docs"
+why = "the demo's launch variable, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_DEMO_CONV_SCROLL=[^\n]*$'
+replace = '''\g<0>
+| `AURORA_DEMO_SPEAKERS=1` | Up to three avatars of the demo speak in turn (voice and chat), so that the speaker faces show; the demo's block on Violet Wolf is lifted, and `AURORA_DEMO_CROWD=6` gives more speakers <!-- // aurora-local-patch: speaker-faces-docs --> |'''

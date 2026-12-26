@@ -1,0 +1,95 @@
+# Resource monitor on Linux: the media plugins' processes are found from the
+# plugins down, not by reading every process of the machine twice a second.
+#
+# What was wrong (upstream, sys_probe.rs `process_trees`; still so in
+# v0.9.15-beta.20261212.1 + 19): while the full performance panel is open
+# and a media plugin runs, the monitor's sampler listed `/proc` and read the
+# `stat` of every process every 500 ms, to find which ones the plugins
+# started. Only the parent's id was taken from it and nothing was kept or
+# sent, but it is a look at each program the user runs, and where those are
+# confined each look is a ptrace check their profile refuses and the audit
+# log records: about 40 such lines a second on one machine.
+#
+# The fix (sys_probe/proc_family.rs, the module's own page says it in
+# full): the kernel tells a process's children in
+# `/proc/<pid>/task/<tid>/children`; the sampler follows those from each
+# watched plugin down and reads nothing of any other process. The answer is
+# the one the whole list gave (the same processes, the parent before its
+# children, the same bound of 256), so the panel shows the same loads and
+# memory. A child the kernel skips in one reading (it may, while another
+# child ends) stays while its own `stat` names a parent in the family.
+# Where the kernel has no such file (CONFIG_PROC_CHILDREN off) or it cannot
+# be read, the whole list is read as before, but once every 30 s at most
+# (one info line says so, once); between two readings only the family's
+# own files are read, and a process started meanwhile counts from the next
+# reading on.
+#
+# Windows and macOS are not touched (their lists come from one system call,
+# not from a file for each process).
+#
+# The reference viewers have no such monitor; this is upstream's own.
+#
+# How to check: with a media plugin running and the full performance panel
+# open, the plugin's row shows its load and memory as before, and the
+# system's audit log gets no line naming `aurora-monitor` for another
+# program's processes. Tests (sys_probe::proc_family::tests, on a `/proc`
+# made of files): the families are those of the whole list, before and
+# after a process starts and one ends; a process outside the family is not
+# found whatever its `stat` says; a skipped child stays, an ended or
+# replaced one goes; without the kernel's files the whole list is read once
+# every 30 s; the bound.
+#
+# Needs no other patch. Apply or skip the whole file. To drop when upstream
+# stops listing every process.
+
+[[patch]]
+id = "monitor-family-walk-module"
+why = "the walk from the watched processes down their `children` files, its fallback and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/sys_probe/proc_family.rs"]
+source = "files/monitor-family-walk/proc_family.rs"
+
+[[patch]]
+id = "monitor-family-walk-mod"
+why = "its module (Linux; everywhere for the tests, which read a folder of files)"
+paths = ["crates/aurora-viewer/src/sys_probe.rs"]
+op = "literal"
+find = """#[cfg(target_os = "macos")]
+use macos::{child_times, process_trees, read_threads};"""
+replace = """#[cfg(target_os = "macos")]
+use macos::{child_times, process_trees, read_threads};
+#[cfg(any(target_os = "linux", test))]
+mod proc_family; // aurora-local-patch: monitor-family-walk-mod"""
+
+[[patch]]
+id = "monitor-family-walk"
+why = "Linux: the watched processes' families from their own `children` files, not from the stat of every process"
+paths = ["crates/aurora-viewer/src/sys_probe.rs"]
+op = "literal"
+find = """fn process_trees(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return HashMap::new();
+    };
+    let parents: Vec<(u32, u32)> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
+        .filter_map(|pid| {
+            let stat = proc_text::parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+            Some((pid, stat.ppid))
+        })
+        .collect();
+    descendants(roots, &parents)
+}"""
+replace = """fn process_trees(roots: &[u32]) -> HashMap<u32, Vec<u32>> {
+    // aurora-local-patch: monitor-family-walk
+    // (from the watched processes down, by the kernel's own lists of
+    // children: reading the stat of every process of the machine twice a
+    // second looked at each program the user runs, and each look at a
+    // confined one was a refused check in the audit log; the last answer
+    // is kept between samples, proc_family says what for)
+    static FAMILY: parking_lot::Mutex<Option<proc_family::Family>> = parking_lot::Mutex::new(None);
+    let mut family = FAMILY.lock();
+    family
+        .get_or_insert_with(proc_family::Family::default)
+        .trees(std::path::Path::new("/proc"), roots, Instant::now())
+}"""

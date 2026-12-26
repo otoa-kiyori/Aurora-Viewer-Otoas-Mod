@@ -1,0 +1,89 @@
+# Parcel boundaries on the tilted world map, near, as curtains of light.
+#
+# Upstream draws the parcel lines on the mini-map (ui/minimap.rs) and in the
+# world (scene/world_overlays.rs), from the parcel overlays the connected
+# regions send. The world map has none. Added here
+# (files/map-tilt-parcels/tilt_parcels.rs), in the tilted view only:
+# - The same overlays' lines as curtains of light on the land, about a third
+#   of a region boundary's strength and shorter, from about 256 points a
+#   region, for the connected regions only.
+# - They follow the mini-map's own switch, Show > Property lines
+#   (opts.mini_property_lines, ui/minimap.rs), and its restrictions
+#   (header_image_shown). No new setting; nothing new is asked of the grid and
+#   nothing is kept.
+#
+# Needs 157-map-tilt-borders: it draws with 157's curtain (`curtain` and
+# `Curtain` in its tilt_borders.rs), and its steps follow 157's in 155's
+# tilt.rs and in the map's frame. Apply or skip the whole file.
+
+[[patch]]
+id = "map-tilt-parcels-module"
+why = "the overlays' lines on the tilted view"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_parcels.rs"]
+source = "files/map-tilt-parcels/tilt_parcels.rs"
+
+[[patch]]
+id = "map-tilt-parcels-strength"
+why = "a parcel's curtain, beside the region's"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_borders.rs"]
+op = "literal"
+find = "// The curtains' strengths and heights, to tune by eye."
+replace = '''// The curtains' strengths and heights, to tune by eye.
+/// Parcels: about a third of a region's, and shorter.
+pub(super) const PARCEL: Curtain = Curtain {
+    height: 12.0, // aurora-local-patch: map-tilt-parcels-strength
+    sheet: 0.08,
+    line: 0.16,
+};'''
+
+[[patch]]
+id = "map-tilt-parcels-mod"
+why = "a part of the tilted view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = '''mod borders; // aurora-local-patch: map-tilt-borders-mod'''
+replace = '''mod borders; // aurora-local-patch: map-tilt-borders-mod
+
+#[path = "tilt_parcels.rs"]
+mod parcels; // aurora-local-patch: map-tilt-parcels-mod'''
+
+[[patch]]
+id = "map-tilt-parcels-field"
+why = "the lines in view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "bend: f32,"
+replace = '''bend: f32,
+    // aurora-local-patch: map-tilt-parcels-field
+    parcels: Option<parcels::Parcels>,'''
+
+[[patch]]
+id = "map-tilt-parcels-field-init"
+why = "none until asked"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "eye: rect.height().max(1.0) * EYE,"
+replace = '''eye: rect.height().max(1.0) * EYE,
+            // aurora-local-patch: map-tilt-parcels-field-init
+            parcels: None,'''
+
+[[patch]]
+id = "map-tilt-parcels-paint"
+why = "drawn with their tile, under the region boundaries"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+fn = "paint_tile"
+find = "self.paint_borders(painter, x, y, size);"
+replace = '''self.paint_parcels(painter, x, y, size); // aurora-local-patch: map-tilt-parcels-paint
+        self.paint_borders(painter, x, y, size);'''
+
+[[patch]]
+id = "map-tilt-parcels-call"
+why = "found for this frame, while the mini-map's property lines are on"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "let proj = proj.with_borders(world, p, rect, ppm, opts.world_region_borders);"
+replace = '''// aurora-local-patch: map-tilt-parcels-call
+        let proj = proj.with_parcels(world, p, opts.mini_property_lines, ppm);
+        let proj = proj.with_borders(world, p, rect, ppm, opts.world_region_borders);'''

@@ -1,0 +1,174 @@
+# The bytes of unused meshes are freed (2026-12-25).
+#
+# Why: the compressed bytes of every mesh downloaded or read were kept until
+# exit. After teleports most of them belong to nothing (measured: 2.7 GB of
+# 3.5 GB after 12 minutes), and a long session ran the system out of memory.
+#
+# How: the pass that already adds up what the meshes hold dates the unused
+# ones. Past 512 MB of unused bytes (AURORA_MESH_UNUSED_MB), those unused
+# longest, and at least 180 s, are freed down to three quarters of the limit,
+# about 64 MB a second, dropped on the trash thread. Header and skin stay. A
+# mesh wanted again is read back from the disk cache, or downloaded if it is
+# no longer there. A mesh with a geometry on the graphics card is in the
+# scene, so it is never chosen. Nothing changes under the limit.
+#
+# The choice and the freeing, with their one test, are in their own module
+# (files/mesh-unused-bytes/); the other steps are hooks.
+#
+# Stands alone: needs no other patch.
+
+[[patch]]
+id = "mesh-unused-bytes-module"
+why = "what is chosen, how it is freed, and its test"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/meshes/unused.rs"]
+source = "files/mesh-unused-bytes/unused.rs"
+
+[[patch]]
+id = "mesh-unused-bytes-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+find = "mod rebuilds;"
+replace = '''mod rebuilds;
+mod unused; // aurora-local-patch: mesh-unused-bytes-mod'''
+
+[[patch]]
+id = "mesh-unused-bytes-date"
+why = "since when a mesh is unused"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+find = '''
+    /// What is held of the asset.
+    bytes: MeshBytes,
+'''
+replace = '''/// What is held of the asset.
+    bytes: MeshBytes,
+    // aurora-local-patch: mesh-unused-bytes-date
+    /// When `count_held` first found it unused; None since it was wanted.
+    unused_since: Option<Instant>,'''
+
+[[patch]]
+id = "mesh-unused-bytes-field"
+why = "what is to be freed"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+find = '''
+    held_pass: HeldPass,
+    last_skin_revision: u64,
+'''
+replace = '''held_pass: HeldPass,
+    // aurora-local-patch: mesh-unused-bytes-field
+    release: unused::Release,
+    last_skin_revision: u64,'''
+
+[[patch]]
+id = "mesh-unused-bytes-new"
+why = "goes with mesh-unused-bytes-field"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+find = "held_pass: Default::default(),"
+replace = '''held_pass: Default::default(),
+            // aurora-local-patch: mesh-unused-bytes-new
+            release: Default::default(),'''
+
+[[patch]]
+id = "mesh-unused-bytes-asked"
+why = "a mesh asked for is no longer dated as unused"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+fn = "ask"
+find = "e.after_load = self.after_load;"
+replace = '''e.after_load = self.after_load;
+        e.unused_since = None; // aurora-local-patch: mesh-unused-bytes-asked'''
+
+[[patch]]
+id = "mesh-unused-bytes-entered"
+why = "nor one the scene takes back"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+fn = "enter_scene"
+find = "e.in_scene = true;"
+replace = '''e.in_scene = true;
+            e.unused_since = None; // aurora-local-patch: mesh-unused-bytes-entered'''
+
+[[patch]]
+id = "mesh-unused-bytes-physics"
+why = "nor one whose collision blocks are asked for"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+fn = "want_physics"
+find = "e.wanted_physics = wanted;"
+replace = '''e.wanted_physics = wanted;
+        e.unused_since = None; // aurora-local-patch: mesh-unused-bytes-physics'''
+
+[[patch]]
+id = "mesh-unused-bytes-step"
+why = "the freeing goes on with the streamer's update"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+find = '''
+        self.submit_saves(jobs);
+        let room =
+'''
+replace = '''self.submit_saves(jobs);
+        self.release_unused(jobs, Instant::now()); // aurora-local-patch: mesh-unused-bytes-step
+        let room ='''
+
+[[patch]]
+id = "mesh-unused-bytes-pass"
+why = "the pass that adds up what the meshes hold dates the unused ones and chooses at its end"
+paths = ["crates/aurora-viewer/src/scene/meshes.rs"]
+op = "literal"
+fn = "count_held"
+find = '''
+        for e in pass.ids[pass.counted..end].iter().filter_map(|id| self.entries.get(id)) {
+            let bytes = e.bytes.held();
+            if bytes == 0 {
+                continue;
+            }
+            pass.sum.meshes += 1;
+            pass.sum.bytes += bytes;
+            if e.unused() {
+                pass.sum.unused += bytes;
+            }
+        }
+        pass.counted = end;
+        let done = end == pass.ids.len();
+        if done {
+            (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
+        }
+'''
+replace = '''// aurora-local-patch: mesh-unused-bytes-pass
+        let now = Instant::now();
+        for id in &pass.ids[pass.counted..end] {
+            let Some(e) = self.entries.get_mut(id) else {
+                continue;
+            };
+            let bytes = e.bytes.held();
+            if bytes == 0 {
+                continue;
+            }
+            pass.sum.meshes += 1;
+            pass.sum.bytes += bytes;
+            let unused = e.unused();
+            if unused {
+                pass.sum.unused += bytes;
+            }
+            self.release.seen(*id, e, unused, bytes, now);
+        }
+        pass.counted = end;
+        let done = end == pass.ids.len();
+        if done {
+            (pass.started, pass.last, pass.any) = (false, pass.sum, !pass.ids.is_empty());
+            self.release.pass_done(pass.sum.unused, now);
+        }'''
+
+[[patch]]
+id = "mesh-unused-bytes-docs"
+why = "the launch variable, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_MESH_ORDER=adaptive\\\|[^\n]*$'
+replace = '''\g<0>
+| `AURORA_MESH_UNUSED_MB=<MB>` | Limit of the bytes kept of meshes nothing uses (512 by default), freed down to three quarters of it <!-- // aurora-local-patch: mesh-unused-bytes-docs --> |'''

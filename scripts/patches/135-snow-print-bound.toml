@@ -1,0 +1,181 @@
+# Aurora Weather: a print pressed again where the same foot, body part or
+# moving linkset left one at least as deep is not added to the region's
+# footprints. The picture is the same.
+#
+# The defect: every press was added to the region's list (16,384 at most,
+# the oldest dropped first), so a foot going back and forth (a dance, a
+# swinging leg) and a linkset a script keeps turning or swaying (a tree in
+# the wind) added the same prints at the same places for as long as they
+# moved, and pushed the real footprints out of the list, and off the map,
+# within minutes.
+#
+# Refit on upstream's #6137 (fcc8dea2c, each print drawn once, the map
+# kept between frames and a bounded band of rows drawn again): what that
+# commit does its own way is no longer here. Gone from this patch: the
+# drawing budget (snow_print_budget.rs: the newest prints that fit twice
+# the map's texels uploaded, the oldest left out of a full map; upstream
+# now draws each print once and at most 2 million texels a frame again,
+# every print kept), its test variable AURORA_SNOW_PRINT_BUDGET, the
+# renderer's half of the report (drawn, texels, over_budget, redraws), and
+# AURORA_DEMO_SNOW_PRINTS (upstream's AURORA_DEMO_SNOW_WALKERS fills the
+# list the same way). Changed: a print pressed again no longer takes an
+# older one's place in the middle of the list (upstream's renderer reads
+# the list as the newest after the others, the oldest leaving first, and
+# uploads only those after the ones it holds); it is left out instead
+# where the older one is at least as deep now.
+#
+# What (files/snow-print-bound/snow_print_memory.rs, a child module of
+# scene/snow_trail.rs): every print is pressed exactly as before; one
+# pressed where the same presser already pressed one of the same shape
+# (within 4 mm all told: centre, size, height and turn), still in the list
+# or pressed earlier in the frame, at least as deep now (filled in by the
+# snow fallen since, as the shader has it), is left out. Prints fill in at
+# one rate and the map keeps the deepest, so the one left out would have
+# shown nothing the other does not. In falling snow a print pressed again
+# is fresher, so deeper: it is added, as before. A straight walk and a
+# vehicle's track keep every print. Each presser remembers its latest
+# prints for this (2,048 a foot, 256 a body part, 8,192 a linkset), dropped
+# with the avatar, the linkset or the prints. No rule that decides when a
+# print is pressed is changed.
+#
+# What changes in behaviour: the print standing at a place is the older
+# one, so it leaves the list (buried, at 3 % of its depth, or pushed out of
+# a full list) before the one left out would have; but the list, no longer
+# filled by repeats, turns over that much more slowly.
+#
+# The report: with AURORA_PROFILE=1, once a second beside the frame
+# profile's summary, one line of counts (no name, no id): `snow prints:
+# list=<kept> pressed feet=<n> joins=<n> body=<n> joints=<n> objects=<n>
+# repeats=<left out> largest=<half length, m> watched avatars=<n>
+# linksets=<n>`.
+#
+# Nothing is sent, stored or written; no setting; no interface text.
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "snow-print-bound-memory"
+why = "each presser's latest prints, the rule that lets a print take another's place, the counts and the report"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/scene/snow_print_memory.rs"]
+source = "files/snow-print-bound/snow_print_memory.rs"
+
+[[patch]]
+id = "snow-print-bound-scene-mod"
+why = "a child module of the footprints: it reads the list, and its tests the prints' rules"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+find = 'const FEET: [&str; 2] = ["L_FOOT", "R_FOOT"];'
+replace = '''// aurora-local-patch: snow-print-bound-scene-mod
+/// One print for one place: what each presser pressed lately, and the
+/// counts of it for the frame profile.
+#[path = "snow_print_memory.rs"]
+mod memory;
+
+const FEET: [&str; 2] = ["L_FOOT", "R_FOOT"];'''
+
+[[patch]]
+id = "snow-print-bound-field"
+why = "the memories and the counts, with the footprints' other state"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+find = "objects: HashMap<Uuid, (glam::Vec2, Quat)>,"
+replace = """objects: HashMap<Uuid, (glam::Vec2, Quat)>,
+    // aurora-local-patch: snow-print-bound-field
+    /// Each presser's latest prints, and what was pressed since the last
+    /// report (snow_print_memory.rs).
+    memory: memory::Memory,"""
+
+[[patch]]
+id = "snow-print-bound-clear"
+why = "the prints gone, nothing stands anywhere"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "insert_fn_start"
+fn = "clear"
+impl = "SnowTrails"
+expect_sig = 'pub fn clear\(&mut self\)'
+body = '''
+self.memory.clear();
+'''
+
+[[patch]]
+id = "snow-print-bound-foot"
+why = "a foot's print and its join take the place of those it pressed there, no deeper now"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = """pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
+                }"""
+replace = """pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
+                }
+                // aurora-local-patch: snow-print-bound-foot
+                let who = memory::Presser::Foot(o.full_id, k as u8);
+                scene.snow_trails.settle(who, fallen, &mut pressed);"""
+
+[[patch]]
+id = "snow-print-bound-parts"
+why = "a body part's and a joint's prints, the same"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "regex"
+fn = "press"
+expect = 2
+pattern = '''scene\.snow_trails\.parts\.entry\(key\)\.or_default\(\)\.add\(print, spacing, &mut pressed\);'''
+replace = '''scene.snow_trails.parts.entry(key).or_default().add(print, spacing, &mut pressed);
+                // aurora-local-patch: snow-print-bound-parts
+                scene
+                    .snow_trails
+                    .settle(memory::Presser::part(key, BODY.len()), fallen, &mut pressed);'''
+
+[[patch]]
+id = "snow-print-bound-object"
+why = "a moving linkset's prints, the same: turned or swayed where it stands, it keeps one print a prim at each place"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = """if let Some(print) = object_print(*m, ground_along(up, hit, m.w_axis.truncate().truncate()), fallen) {
+                    pressed.push(print);
+                }"""
+replace = """if let Some(print) = object_print(*m, ground_along(up, hit, m.w_axis.truncate().truncate()), fallen) {
+                    pressed.push(print);
+                    // aurora-local-patch: snow-print-bound-object
+                    scene.snow_trails.settle(memory::Presser::Linkset(v.id), fallen, &mut pressed);
+                }"""
+
+[[patch]]
+id = "snow-print-bound-settled"
+why = "the memories go with the feet and the linksets no longer watched"
+paths = ["crates/aurora-viewer/src/scene/snow_trail.rs"]
+op = "literal"
+fn = "press"
+find = "trails.objects.retain(|k, _| seen_objects.contains(k));"
+replace = """trails.objects.retain(|k, _| seen_objects.contains(k));
+        // aurora-local-patch: snow-print-bound-settled
+        trails.settled(&seen, &seen_objects);"""
+
+[[patch]]
+id = "snow-print-bound-report"
+why = "the footprints' line beside the frame profile's summary of the same second"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);"
+replace = """let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
+        // aurora-local-patch: snow-print-bound-report
+        if logged {
+            self.scene.snow_trails.report();
+        }"""
+
+[[patch]]
+id = "snow-print-bound-details"
+why = "the footprints' line of the profile"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """Capture some minutes apart.
+  `AURORA_RAIN_DEBUG=1` colours the"""
+replace = '''Capture some minutes apart.
+  With `AURORA_PROFILE=1` the `snow prints:` line of each second (local
+  patch set) gives the list of footprints, what was pressed and by what
+  (feet, joins, body parts, joints, moving prims), and the `repeats` left
+  out because a print of the same presser at least as deep already stood
+  at their place (`AURORA_DEMO_SNOW_WALKERS` fills the list).
+  <!-- // aurora-local-patch: snow-print-bound-details -->
+  `AURORA_RAIN_DEBUG=1` colours the'''
+

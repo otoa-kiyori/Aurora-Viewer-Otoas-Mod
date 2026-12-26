@@ -1,0 +1,1061 @@
+# Steady: a third choice for "Your avatar's movement" (Preferences › Aurora ›
+# Movement), beside Instant and Server (Legacy), for a connection whose delay
+# and loss change quickly. Instant and Server behave as before; Server stays
+# the default.
+#
+# The keys draw a path as they are held; a report of the simulator is matched
+# to its nearest point, never earlier than the last one. Near the path it is
+# only late: nothing is corrected and its time tells the real delay. Off the
+# path (push, wall, script) the path is moved onto it and the drawn avatar
+# goes there at a bounded speed (8 m/s at most; a move of more than 10 m at
+# once). Lead 6 m at most, none added while the circuit is silent for over
+# 1.5 s (the simulator may leave reports out). Walls ahead stop it (not a
+# ramp or stairs; not once the simulator is seen past one), the floor under it
+# is added. Only with Steady, a change of the keys is repeated every 100 ms
+# for 1 s (AgentUpdate, still unreliable), and the walk animation waits for
+# the measured delay. Same exits as Instant: seated, teleporting, before arrival,
+# flying in mouselook.
+#
+# Saved as a second switch, `steady_own_motion`, beside `predict_own_motion`:
+# an older file keeps its choice, and an upstream build reads Steady as Server.
+# AURORA_DEMO_LINK gains `steady` and `loss=<percent>`.
+#
+# The files are Aurora's own (no ported sources). Needs no other patch of the
+# set. Apply or skip the whole file.
+
+[[patch]]
+id = "steady-own-motion"
+why = "the path matching, pure"
+paths = ["crates/aurora-viewer/src/steady_motion.rs"]
+op = "add_file"
+source = "files/steady-own-motion/steady_motion.rs"
+
+[[patch]]
+id = "steady-own-motion-rays-file"
+why = "walls and floors without what one walks through"
+paths = ["crates/aurora-viewer/src/scene/steady_rays.rs"]
+op = "add_file"
+source = "files/steady-own-motion/steady_rays.rs"
+
+[[patch]]
+id = "steady-own-motion-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/main.rs"]
+op = "literal"
+find = '''mod stream_title;'''
+replace = '''
+mod steady_motion; // aurora-local-patch: steady-own-motion-mod
+mod stream_title;'''
+
+[[patch]]
+id = "steady-own-motion-rays-mod"
+why = "declare the rays"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = '''pub mod still_check;'''
+replace = '''
+mod steady_rays; // aurora-local-patch: steady-own-motion-rays-mod
+pub mod still_check;'''
+
+[[patch]]
+id = "steady-own-motion-measuring"
+why = "with Steady the prediction only learns"
+paths = ["crates/aurora-viewer/src/own_motion.rs"]
+op = "literal"
+find = '''
+lead_max: f32,
+    rtt: f32,'''
+replace = '''
+lead_max: f32,
+    rtt: f32,
+    // aurora-local-patch: steady-own-motion-measuring
+    /// With the Steady movement: speeds and ramps are learned, no lead drawn.
+    pub measuring_only: bool,'''
+
+[[patch]]
+id = "steady-own-motion-measuring-default"
+why = "off unless Steady"
+paths = ["crates/aurora-viewer/src/own_motion.rs"]
+op = "literal"
+find = '''
+lead_max: 0.0,
+            rtt: 0.0,'''
+replace = '''
+lead_max: 0.0,
+            rtt: 0.0,
+            measuring_only: false, // aurora-local-patch: steady-own-motion-measuring-default'''
+
+[[patch]]
+id = "steady-own-motion-no-follow-check"
+why = "a lead that is not drawn is not given up on"
+paths = ["crates/aurora-viewer/src/own_motion.rs"]
+op = "literal"
+find = '''fn check_follow(&mut self, server: Vec3, settle: f32, s: Step) {'''
+replace = '''
+fn check_follow(&mut self, server: Vec3, settle: f32, s: Step) {
+        // aurora-local-patch: steady-own-motion-no-follow-check
+        if self.measuring_only {
+            return;
+        }'''
+
+[[patch]]
+id = "steady-own-motion-asked"
+why = "what the keys ask for, for the Steady path"
+paths = ["crates/aurora-viewer/src/own_motion.rs"]
+op = "literal"
+find = '''/// A report of the simulator, for the calibration: read at `received`,'''
+replace = '''
+/// The velocity the keys ask for (as of the last `step`), its ramp and
+    /// the delay to start from.
+    // aurora-local-patch: steady-own-motion-asked
+    pub fn asked(&self) -> (Vec3, f32, f32) {
+        (
+            self.intent.map_or(Vec3::ZERO, |i| self.calibration.target(&i)),
+            self.last_mode.map_or(0.0, |m| self.calibration.ramp(m)),
+            self.calibration.delay(self.rtt),
+        )
+    }
+
+    /// A report of the simulator, for the calibration: read at `received`,'''
+
+[[patch]]
+id = "steady-own-motion-agent-field"
+why = "the Steady state"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+find = '''
+aim: Vec3,
+    glide: Vec3,
+}'''
+replace = '''
+aim: Vec3,
+    glide: Vec3,
+    // aurora-local-patch: steady-own-motion-agent-field
+    /// The Steady movement, while it is the one drawn, and what the land and
+    /// the regions add to where it draws.
+    steady: Option<crate::steady_motion::Steady>,
+    steady_adjust: Vec3,
+}'''
+
+[[patch]]
+id = "steady-own-motion-agent-default"
+why = "none at first"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+find = '''
+glide: Vec3::ZERO,
+        }'''
+replace = '''
+glide: Vec3::ZERO,
+            steady: None, // aurora-local-patch: steady-own-motion-agent-default
+            steady_adjust: Vec3::ZERO,
+        }'''
+
+[[patch]]
+id = "steady-own-motion-shift"
+why = "a region crossing moves the path"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "shift"
+find = '''self.predicted_pos += delta;'''
+replace = '''
+self.predicted_pos += delta;
+        // aurora-local-patch: steady-own-motion-shift
+        if let Some(steady) = &mut self.steady {
+            steady.shift(delta);
+        }'''
+
+[[patch]]
+id = "steady-own-motion-drop"
+why = "forgotten with the prediction"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "drop_prediction"
+find = '''self.prediction.reset();'''
+replace = '''
+self.prediction.reset();
+        self.steady = None; // aurora-local-patch: steady-own-motion-drop
+        self.steady_adjust = Vec3::ZERO;'''
+
+[[patch]]
+id = "steady-own-motion-measure"
+why = "tell the prediction its lead is not drawn"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "step_prediction"
+find = '''self.prediction.step(Step {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-measure
+        self.prediction.measuring_only = self.steady.is_some();
+        self.prediction.step(Step {'''
+
+[[patch]]
+id = "steady-own-motion-settle"
+why = "the prediction's leftovers are not corrections of Steady"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "step_prediction"
+find = '''if left != Vec3::ZERO {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-settle
+        if left != Vec3::ZERO && self.steady.is_none() {'''
+
+[[patch]]
+id = "steady-own-motion-no-lead"
+why = "Steady draws its own"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "wanted_lead"
+find = '''if self.predicting { self.prediction.lead() } else { Vec3::ZERO }'''
+replace = '''
+// aurora-local-patch: steady-own-motion-no-lead
+        if self.predicting && self.steady.is_none() {
+            self.prediction.lead()
+        } else {
+            Vec3::ZERO
+        }'''
+
+[[patch]]
+id = "steady-own-motion-agent-step"
+why = "one frame of Steady and what the app asks of it"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+find = '''/// The velocity of the drawn avatar: with the prediction, that of its'''
+replace = '''
+/// The Steady movement (steady_motion.rs) for this frame, on or off;
+    /// after `step_prediction`, which learns the speeds it takes.
+    // aurora-local-patch: steady-own-motion-agent-step
+    pub fn step_steady(&mut self, on: bool, dt: f32, now: Instant, packet_age: f32, blocked: bool) {
+        if !(on && self.predicting && self.has_local_control() && !self.ground_sit) {
+            if self.steady.take().is_some() {
+                // to the other movement from where it is drawn: no jump
+                let offset = self.position - self.predicted_pos;
+                self.offset = if offset.length() <= CORRECTION_MAX { offset } else { Vec3::ZERO };
+                self.aim = self.position;
+                self.drawn_lead = Vec3::ZERO;
+                self.steady_adjust = Vec3::ZERO;
+            }
+            return;
+        }
+        let (keys, ramp, delay) = self.prediction.asked();
+        let (server, drawn) = (self.predicted_pos, self.position);
+        let flying = self.flying;
+        self.steady
+            .get_or_insert_with(|| crate::steady_motion::Steady::new(server, drawn))
+            .step(crate::steady_motion::Frame {
+                now,
+                dt,
+                keys,
+                ramp,
+                delay,
+                flying,
+                packet_age,
+                blocked,
+                server,
+            });
+    }
+
+    /// Where Steady looks for a wall: from, the way, how far.
+    pub fn steady_ahead(&self) -> Option<(Vec3, Vec3, f32)> {
+        let (from, dir, far) = self.steady.as_ref()?.ahead()?;
+        Some((from + self.steady_adjust, dir, far))
+    }
+
+    /// Where Steady draws the avatar, before what the land adds.
+    pub fn steady_drawn(&self) -> Option<Vec3> {
+        self.steady.as_ref().map(|s| s.drawn())
+    }
+
+    /// The delay Steady measures (s).
+    pub fn steady_delay(&self) -> Option<f32> {
+        self.steady.as_ref().map(|s| s.delay())
+    }
+
+    pub fn set_steady_adjust(&mut self, adjust: Vec3) {
+        if adjust.is_finite() {
+            self.steady_adjust = adjust;
+        }
+    }
+
+    /// The velocity of the drawn avatar: with the prediction, that of its'''
+
+[[patch]]
+id = "steady-own-motion-report"
+why = "a report is matched to the path, not corrected"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "on_server_update_at"
+find = '''
+Vec3::ZERO
+                };'''
+replace = '''
+Vec3::ZERO
+                };
+                // aurora-local-patch: steady-own-motion-report
+                if let Some(steady) = &mut self.steady {
+                    steady.on_report(pos, vel, now);
+                    self.offset = Vec3::ZERO;
+                }'''
+
+[[patch]]
+id = "steady-own-motion-aim"
+why = "drawn where the path is"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "update"
+find = '''
+self.drawn_lead = self.lead;
+            let aim = self.predicted_pos + self.offset + self.drawn_lead;'''
+replace = '''
+// aurora-local-patch: steady-own-motion-aim
+            let aim = match &self.steady {
+                Some(steady) => {
+                    let aim = steady.drawn() + self.steady_adjust;
+                    self.offset = Vec3::ZERO;
+                    self.drawn_lead = aim - self.predicted_pos;
+                    aim
+                }
+                None => {
+                    self.drawn_lead = self.lead;
+                    self.predicted_pos + self.offset + self.drawn_lead
+                }
+            };'''
+
+[[patch]]
+id = "steady-own-motion-glide"
+why = "Steady ends exactly at the server's place"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "update"
+find = '''if self.prediction.keys_held() {'''
+replace = '''
+if self.prediction.keys_held() || self.steady.is_some() {
+                    // aurora-local-patch: steady-own-motion-glide'''
+
+[[patch]]
+id = "steady-own-motion-agent-controls"
+why = "off here; the app sets it"
+paths = ["crates/aurora-viewer/src/agent.rs"]
+op = "literal"
+fn = "controls"
+find = '''alt_or_ctrl: false,'''
+replace = '''
+alt_or_ctrl: false,
+            repeat_changes: false, // aurora-local-patch: steady-own-motion-agent-controls'''
+
+[[patch]]
+id = "steady-own-motion-app-use"
+why = "the three choices"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''use crate::own_motion::Intent;'''
+replace = '''
+use crate::own_motion::Intent;
+use crate::settings::OwnMotion; // aurora-local-patch: steady-own-motion-app-use'''
+
+[[patch]]
+id = "steady-own-motion-app-style"
+why = "which movement this frame"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''let wanted = link.as_ref().and_then(|c| c.prediction).unwrap_or(self.settings.predict_own_motion);'''
+replace = '''
+// aurora-local-patch: steady-own-motion-app-style
+        let style = match &link {
+            Some(c) if c.steady => OwnMotion::Steady,
+            Some(c) if c.prediction == Some(true) => OwnMotion::Instant,
+            Some(c) if c.prediction == Some(false) => OwnMotion::Server,
+            _ => self.settings.own_motion(),
+        };
+        let wanted = style != OwnMotion::Server;'''
+
+[[patch]]
+id = "steady-own-motion-app-call"
+why = "walls, floor and the step"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''self.world.constrain_agent_lead();'''
+replace = '''
+self.world.constrain_agent_lead();
+        // aurora-local-patch: steady-own-motion-app-call
+        // (the demo's link has no circuit of its own)
+        let packet_age = if link.is_some() {
+            0.0
+        } else {
+            self.net.stats.simulator_motion.lock().packet_age()
+        };
+        self.steady_frame(on && style == OwnMotion::Steady, dt, now, packet_age);'''
+
+[[patch]]
+id = "steady-own-motion-app-patience"
+why = "a late walk signal does not restart the walk after a Steady stop"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''
+self.world
+            .update_own_locomotion(intent, rtt + 0.6, now, self.ao_runtime.suppressed_locomotion());'''
+replace = '''
+// aurora-local-patch: steady-own-motion-app-patience
+        // Steady measures the delay, which the average ping can fall short of
+        let patience = self.world.agent.steady_delay().map_or(rtt, |delay| delay.max(rtt)) + 0.6;
+        self.world
+            .update_own_locomotion(intent, patience, now, self.ao_runtime.suppressed_locomotion());'''
+
+[[patch]]
+id = "steady-own-motion-app-log"
+why = "the measured delay beside what was learned"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''log::info!("own motion learned: {}", self.world.agent.prediction.calibration.learned());'''
+replace = '''
+log::info!("own motion learned: {}", self.world.agent.prediction.calibration.learned());
+            // aurora-local-patch: steady-own-motion-app-log
+            if let Some(delay) = self.world.agent.steady_delay() {
+                log::info!("own motion: steady delay {delay:.2} s");
+            }'''
+
+[[patch]]
+id = "steady-own-motion-app-frame"
+why = "what the world gives Steady: walls, the floor, the region edges"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''/// `AURORA_DEMO_SIT_TP=ao-local|ao-region` (`App::demo_sit_teleport`).'''
+replace = '''
+// aurora-local-patch: steady-own-motion-app-frame
+impl App {
+    /// The Steady movement's frame: a solid wall right ahead stops it, the
+    /// floor under where it draws is added to the simulator's height, and it
+    /// stays in the regions we know.
+    fn steady_frame(&mut self, on: bool, dt: f32, now: Instant, packet_age: f32) {
+        let half_height = self
+            .world
+            .objects
+            .index_of_uuid(&self.world.agent_id)
+            .and_then(|i| self.world.objects.get(i))
+            .map_or(0.84, |o| 0.5 * o.scale.z);
+        // a wall at chest height; at knee height unless it is a way up
+        let blocked = on
+            && self.world.agent.steady_ahead().is_some_and(|(from, dir, far)| {
+                // from a little behind the avatar
+                let hit = |k: f32| {
+                    let start = from + Vec3::Z * (k * half_height) - dir * 0.3;
+                    let hit = self.scene.solid_within(&self.world, start, dir, far + 0.3);
+                    hit.map(|(t, normal_z)| (start, t, normal_z))
+                };
+                hit(0.3).is_some()
+                    || hit(-0.5).is_some_and(|(start, t, normal_z)| {
+                        // a ramp one walks up, or stairs already rising half way there
+                        let floor = |at: Vec3| self.scene.solid_floor(&self.world, at, half_height + 2.5);
+                        let here = start + dir * 0.3;
+                        let half_way = here.lerp(start + dir * t, 0.5);
+                        let rising = floor(here).zip(floor(half_way)).is_some_and(|(a, b)| b - a >= 0.1);
+                        normal_z <= 0.7 && !rising
+                    })
+            });
+        self.world.agent.step_steady(on, dt, now, packet_age, blocked);
+        let Some(drawn) = self.world.agent.steady_drawn() else {
+            return;
+        };
+        let server = self.world.agent.predicted_position();
+        let mut adjust = self.world.clip_to_visible_regions(server, drawn) - drawn;
+        // stairs and floors: the height of the simulator's place is metres behind
+        if !self.world.agent.flying && (drawn - server).truncate().length() > 0.1 {
+            let floor = |at: Vec3| {
+                let from = Vec3::new(at.x, at.y, server.z + 0.5);
+                self.scene.solid_floor(&self.world, from, half_height + 2.5)
+            };
+            if let (Some(here), Some(there)) = (floor(server), floor(drawn))
+                && (server.z - half_height - here).abs() < 0.4
+            {
+                adjust.z += (there - here).clamp(-1.5, 1.5);
+            }
+        }
+        self.world.agent.set_steady_adjust(adjust);
+    }
+}
+
+/// `AURORA_DEMO_SIT_TP=ao-local|ao-region` (`App::demo_sit_teleport`).'''
+
+[[patch]]
+id = "steady-own-motion-app-demo"
+why = "the stand-in gets the repeats too"
+paths = ["crates/aurora-viewer/src/app/own_motion.rs"]
+op = "literal"
+find = '''link.probe(now, &keys.input, position);'''
+replace = '''
+link.repeat_changes = self.world.agent.steady_drawn().is_some(); // aurora-local-patch: steady-own-motion-app-demo
+        link.probe(now, &keys.input, position);'''
+
+[[patch]]
+id = "steady-own-motion-controls"
+why = "Steady repeats a change of the keys"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''c.alt_or_ctrl = self.alt || self.ctrl;'''
+replace = '''
+c.alt_or_ctrl = self.alt || self.ctrl;
+            c.repeat_changes = self.world.agent.steady_drawn().is_some(); // aurora-local-patch: steady-own-motion-controls'''
+
+[[patch]]
+id = "steady-own-motion-controls-late"
+why = "kept by the late hand-over"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''alt_or_ctrl: controls.alt_or_ctrl,'''
+replace = '''
+alt_or_ctrl: controls.alt_or_ctrl,
+                        repeat_changes: controls.repeat_changes, // aurora-local-patch: steady-own-motion-controls-late'''
+
+[[patch]]
+id = "steady-own-motion-flag"
+why = "ask the send rule to repeat"
+paths = ["crates/aurora-net/src/types.rs"]
+op = "literal"
+find = '''
+pub alt_or_ctrl: bool,
+}
+
+impl Default for AgentControls {'''
+replace = '''
+pub alt_or_ctrl: bool,
+    // aurora-local-patch: steady-own-motion-flag
+    /// The Steady movement: repeat a change of the flags for a second, one of
+    /// the two sends of a key alone can be lost.
+    pub repeat_changes: bool,
+}
+
+impl Default for AgentControls {'''
+
+[[patch]]
+id = "steady-own-motion-flag-default"
+why = "off"
+paths = ["crates/aurora-net/src/types.rs"]
+op = "literal"
+find = '''
+alt_or_ctrl: false,
+        }
+    }
+}'''
+replace = '''
+alt_or_ctrl: false,
+            repeat_changes: false, // aurora-local-patch: steady-own-motion-flag-default
+        }
+    }
+}'''
+
+[[patch]]
+id = "steady-own-motion-period"
+why = "how often and how long"
+paths = ["crates/aurora-net/src/agent_update.rs"]
+op = "literal"
+find = '''/// TRANSLATE_THRESHOLD (m).'''
+replace = '''
+// aurora-local-patch: steady-own-motion-period
+/// A change of the flags repeated (`AgentControls::repeat_changes`): the
+/// current state, unreliable like every AgentUpdate (a resent old "walk"
+/// could arrive after "stop").
+const REPEAT_PERIOD: Duration = Duration::from_millis(100);
+const REPEAT_SPAN: Duration = Duration::from_secs(1);
+
+/// TRANSLATE_THRESHOLD (m).'''
+
+[[patch]]
+id = "steady-own-motion-rule-field"
+why = "until when"
+paths = ["crates/aurora-net/src/agent_update.rs"]
+op = "literal"
+find = '''
+follow_up: bool,
+    forced: bool,
+}'''
+replace = '''
+follow_up: bool,
+    forced: bool,
+    repeat_until: Option<Instant>, // aurora-local-patch: steady-own-motion-rule-field
+}'''
+
+[[patch]]
+id = "steady-own-motion-rule-new"
+why = "nothing to repeat at first"
+paths = ["crates/aurora-net/src/agent_update.rs"]
+op = "literal"
+find = '''
+forced: false,
+        }'''
+replace = '''
+forced: false,
+            repeat_until: None, // aurora-local-patch: steady-own-motion-rule-new
+        }'''
+
+[[patch]]
+id = "steady-own-motion-rule"
+why = "the repeat"
+paths = ["crates/aurora-net/src/agent_update.rs"]
+op = "literal"
+find = '''
+let send = force || since > MAX_PERIOD || self.follow_up || self.moved(c, since);
+        if send {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-rule
+        let repeat = c.repeat_changes && since >= REPEAT_PERIOD && self.repeat_until.is_some_and(|until| now < until);
+        let send = force || since > MAX_PERIOD || self.follow_up || repeat || self.moved(c, since);
+        if send {
+            if flags_changed {
+                self.repeat_until = c.repeat_changes.then(|| now + REPEAT_SPAN);
+            }'''
+
+[[patch]]
+id = "steady-own-motion-rule-test"
+why = "the repeat stops, and only Steady has it"
+paths = ["crates/aurora-net/src/agent_update.rs"]
+op = "literal"
+find = '''
+#[test]
+    fn update_worthy_matches_the_rule_outside_the_head_band() {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-rule-test
+    #[test]
+    fn a_change_of_keys_is_repeated_for_a_second_only_when_asked() {
+        for repeat_changes in [true, false] {
+            let (mut rule, t) = rule();
+            let walking = AgentControls {
+                control_flags: control::AT_POS,
+                repeat_changes,
+                ..Default::default()
+            };
+            let sent: Vec<u64> = (0..1900)
+                .step_by(5)
+                .filter(|&i| rule.should_send(&walking, t + ms(1 + i)))
+                .collect();
+            // the change and its confirmation; then every 100 ms for 1 s
+            assert_eq!(
+                sent.iter().filter(|&&i| i <= 1000).count(),
+                if repeat_changes { 11 } else { 2 },
+                "{sent:?}"
+            );
+            // then it stops: only the keep-alive, a second after the last one
+            let later: Vec<u64> = sent.iter().copied().filter(|&i| i > 1000).collect();
+            assert_eq!(later, if repeat_changes { vec![] } else { vec![1015] }, "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn update_worthy_matches_the_rule_outside_the_head_band() {'''
+
+[[patch]]
+id = "steady-own-motion-setting"
+why = "a second switch, so that an older file and an upstream build still work"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = '''pub predict_own_motion: bool,'''
+replace = '''
+pub predict_own_motion: bool,
+    // aurora-local-patch: steady-own-motion-setting
+    /// The Steady movement (`steady_motion.rs`) when `predict_own_motion` is
+    /// off: a build without it draws the simulator's movement.
+    pub steady_own_motion: bool,'''
+
+[[patch]]
+id = "steady-own-motion-setting-default"
+why = "off"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = '''predict_own_motion: false,'''
+replace = '''
+predict_own_motion: false,
+            steady_own_motion: false, // aurora-local-patch: steady-own-motion-setting-default'''
+
+[[patch]]
+id = "steady-own-motion-kind"
+why = "the choice as one value"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = '''impl Default for Settings {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-kind
+/// Our avatar's movement (Preferences › Aurora › Movement), from
+/// `predict_own_motion` and `steady_own_motion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnMotion {
+    Instant,
+    Server,
+    Steady,
+}
+
+impl Settings {
+    pub fn own_motion(&self) -> OwnMotion {
+        if self.predict_own_motion {
+            OwnMotion::Instant
+        } else if self.steady_own_motion {
+            OwnMotion::Steady
+        } else {
+            OwnMotion::Server
+        }
+    }
+
+    pub fn set_own_motion(&mut self, motion: OwnMotion) {
+        self.predict_own_motion = motion == OwnMotion::Instant;
+        self.steady_own_motion = motion == OwnMotion::Steady;
+    }
+}
+
+impl Default for Settings {'''
+
+[[patch]]
+id = "steady-own-motion-setting-test"
+why = "an older file keeps its movement"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = '''
+#[test]
+    fn instant_movement_goes_back_to_legacy_once() {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-setting-test
+    #[test]
+    fn an_older_file_keeps_its_movement_and_steady_reads_as_server_upstream() {
+        for (instant, wanted) in [(true, OwnMotion::Instant), (false, OwnMotion::Server)] {
+            let file = serde_json::json!({ "settings_version": SETTINGS_VERSION, "predict_own_motion": instant });
+            let loaded = serde_json::from_value::<Settings>(file).expect("load settings").sanitized();
+            assert_eq!(loaded.own_motion(), wanted);
+        }
+        let mut chosen = Settings::default();
+        chosen.set_own_motion(OwnMotion::Steady);
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert_eq!(reloaded.own_motion(), OwnMotion::Steady);
+        assert!(!reloaded.predict_own_motion);
+    }
+
+    #[test]
+    fn instant_movement_goes_back_to_legacy_once() {'''
+
+[[patch]]
+id = "steady-own-motion-row-use"
+why = "a row over two switches"
+paths = ["crates/aurora-viewer/src/ui/options/pages/aurora.rs"]
+op = "literal"
+find = '''use super::super::cx::{Cx, F, field};'''
+replace = '''use super::super::cx::{Cx, F, field, fields}; // aurora-local-patch: steady-own-motion-row-use'''
+
+[[patch]]
+id = "steady-own-motion-row-kind"
+why = "the choice's type"
+paths = ["crates/aurora-viewer/src/ui/options/pages/aurora.rs"]
+op = "literal"
+find = '''use crate::settings::{ChatStyle, DestinationsStyle,'''
+replace = '''
+use crate::settings::OwnMotion; // aurora-local-patch: steady-own-motion-row-kind
+use crate::settings::{ChatStyle, DestinationsStyle,'''
+
+[[patch]]
+id = "steady-own-motion-all-legacy"
+why = "All in Legacy puts the Server movement back"
+paths = ["crates/aurora-viewer/src/ui/options/pages/aurora.rs"]
+op = "literal"
+find = '''s.predict_own_motion = false;'''
+replace = '''
+s.predict_own_motion = false;
+        s.steady_own_motion = false; // aurora-local-patch: steady-own-motion-all-legacy'''
+
+[[patch]]
+id = "steady-own-motion-row"
+why = "three choices in the one row"
+paths = ["crates/aurora-viewer/src/ui/options/pages/aurora.rs"]
+op = "regex"
+pattern = '''(?s)[ \t]*let help = warned\(\n[ \t]*tr!\(\"ui-options-aurora-own-motion-help\"\),.*?\(false, tr!\(\"ui-options-aurora-own-motion-server\"\), false\),\n[ \t]*\],\n[ \t]*\);'''
+replace = '''
+                // aurora-local-patch: steady-own-motion-row
+                let help = warned(
+                    &warned(
+                        tr!("ui-options-aurora-own-motion-help"),
+                        tr!("ui-options-aurora-own-motion-steady-help"),
+                    ),
+                    tr!("ui-options-aurora-own-motion-experimental"),
+                );
+                let choices = [
+                    (OwnMotion::Instant, tr!("ui-options-aurora-own-motion-instant"), true),
+                    (OwnMotion::Server, tr!("ui-options-aurora-own-motion-server"), false),
+                    (OwnMotion::Steady, tr!("ui-options-aurora-own-motion-steady"), true),
+                ];
+                let p = cx.p;
+                let words = choices.map(|(_, label, _)| label).join(" ");
+                cx.wide().experimental().keywords(&words).row(
+                    tr!("ui-options-aurora-own-motion"),
+                    &help,
+                    &fields!(predict_own_motion, steady_own_motion),
+                    |ui, s| {
+                        let mut motion = s.own_motion();
+                        let changed = crate::ui::options::segmented(ui, &p, &mut motion, &choices);
+                        if changed {
+                            s.set_own_motion(motion);
+                        }
+                        changed
+                    },
+                );'''
+
+[[patch]]
+id = "steady-own-motion-history"
+why = "taken back with a loaded interface"
+paths = ["crates/aurora-viewer/src/ui/toolbar/history.rs"]
+op = "literal"
+find = '''predict_own_motion,'''
+replace = '''
+predict_own_motion,
+    // aurora-local-patch: steady-own-motion-history
+    steady_own_motion,'''
+
+[[patch]]
+id = "steady-own-motion-text-en"
+why = "the third choice's name and help (en)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '''(?m)^ui-options-aurora-own-motion-server = [^\n]*$'''
+replace = '''
+\g<0>
+# // aurora-local-patch: steady-own-motion-text-en
+ui-options-aurora-own-motion-steady = Steady
+ui-options-aurora-own-motion-steady-help = Steady is for a slow or losing connection: your avatar follows the path your keys draw and is corrected only when the server leaves it.'''
+
+[[patch]]
+id = "steady-own-motion-text-fr"
+why = "the third choice's name and help (fr)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '''(?m)^ui-options-aurora-own-motion-server = [^\n]*$'''
+replace = '''
+\g<0>
+# // aurora-local-patch: steady-own-motion-text-fr
+ui-options-aurora-own-motion-steady = Stable
+ui-options-aurora-own-motion-steady-help = Stable convient à une connexion lente ou qui perd des paquets : votre avatar suit le chemin tracé par vos touches et n’est corrigé que si le simulateur s’en écarte.'''
+
+[[patch]]
+id = "steady-own-motion-text-ja"
+why = "the third choice's name and help (ja)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '''(?m)^ui-options-aurora-own-motion-server = [^\n]*$'''
+replace = '''
+\g<0>
+# // aurora-local-patch: steady-own-motion-text-ja
+ui-options-aurora-own-motion-steady = 安定
+ui-options-aurora-own-motion-steady-help = 「安定」は遅延やパケットロスのある接続向けです。キー操作が描く経路をアバターがたどり、シミュレーターがその経路から外れたときだけ補正します。'''
+
+[[patch]]
+id = "steady-own-motion-cfg"
+why = "`steady` and `loss=`"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''
+pub native_flight: bool,
+}'''
+replace = '''
+pub native_flight: bool,
+    // aurora-local-patch: steady-own-motion-cfg
+    /// `steady`: the Steady movement for the session.
+    pub steady: bool,
+    /// `loss=<percent>`: the share of key messages and of our terse position
+    /// reports lost (0 to 0.9). With it the keys leave as AgentUpdates do.
+    pub loss: f32,
+}'''
+
+[[patch]]
+id = "steady-own-motion-cfg-default"
+why = "neither"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''
+native_flight: false,
+        };'''
+replace = '''
+native_flight: false,
+            steady: false, // aurora-local-patch: steady-own-motion-cfg-default
+            loss: 0.0,
+        };'''
+
+[[patch]]
+id = "steady-own-motion-parse"
+why = "read them"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''"native-flight" => cfg.native_flight = true,'''
+replace = '''
+"native-flight" => cfg.native_flight = true,
+                // aurora-local-patch: steady-own-motion-parse
+                "steady" => (cfg.steady, cfg.prediction) = (true, Some(true)),'''
+
+[[patch]]
+id = "steady-own-motion-parse-loss"
+why = "a percentage"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''if let Some(ms) = ms("jitter=") {'''
+replace = '''
+// aurora-local-patch: steady-own-motion-parse-loss
+                    if let Some(percent) = ms("loss=") {
+                        cfg.loss = (percent / 100.0).min(0.9);
+                    } else if let Some(ms) = ms("jitter=") {'''
+
+[[patch]]
+id = "steady-own-motion-link-field"
+why = "what was last sent"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''
+seat_changes: VecDeque<(Instant, bool, Vec3)>,
+}'''
+replace = '''
+seat_changes: VecDeque<(Instant, bool, Vec3)>,
+    // aurora-local-patch: steady-own-motion-link-field
+    /// With `loss`: the keys, time and drawn place of the last message.
+    sent: Option<(Keys, Instant, Vec3)>,
+    follow_up: bool,
+    changed_at: Option<Instant>,
+    /// The viewer asks for a change of keys to be repeated (Steady).
+    pub repeat_changes: bool,
+}'''
+
+[[patch]]
+id = "steady-own-motion-link-new"
+why = "nothing sent"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+fn = "new"
+find = '''seat_changes: VecDeque::new(),'''
+replace = '''
+seat_changes: VecDeque::new(),
+            sent: None, // aurora-local-patch: steady-own-motion-link-new
+            follow_up: false,
+            changed_at: None,
+            repeat_changes: false,'''
+
+[[patch]]
+id = "steady-own-motion-chance"
+why = "one draw for jitter and loss"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''
+/// Half the ping, and up to `jitter` more (xorshift: the same run each time).
+    fn one_way(&mut self) -> Duration {
+        self.seed ^= self.seed << 13;'''
+replace = '''
+// aurora-local-patch: steady-own-motion-chance
+    /// 0 to 1 (xorshift: the same run each time).
+    fn chance(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;'''
+
+[[patch]]
+id = "steady-own-motion-one-way"
+why = "from the same draw"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''let r = (self.seed >> 11) as f32 / (1u64 << 53) as f32;'''
+replace = '''
+(self.seed >> 11) as f32 / (1u64 << 53) as f32
+    }
+
+    // aurora-local-patch: steady-own-motion-one-way
+    /// When the keys of this frame reach the stand-in. Every frame without
+    /// `loss`; with it only when an AgentUpdate would leave (a change and its
+    /// confirmation, the camera moving, the repeats, one a second), and that
+    /// one may be lost.
+    fn message(&mut self, now: Instant, keys: &Keys) -> Option<Instant> {
+        if self.cfg.loss > 0.0 {
+            let drawn = self.probe.last.map_or(Vec3::ZERO, |(_, at)| at);
+            let age = |t: Instant| now.saturating_duration_since(t).as_secs_f32();
+            let changed = self.sent.is_none_or(|(k, _, _)| !same_keys(&k, keys));
+            let repeat =
+                self.repeat_changes && self.changed_at.is_some_and(|t| age(t) < 1.0) && self.sent.is_some_and(|(_, t, _)| age(t) >= 0.1);
+            let due = changed || self.follow_up || repeat || self.sent.is_none_or(|(_, t, at)| age(t) > 1.0 || drawn.distance(at) > 0.01);
+            if !due {
+                return None;
+            }
+            self.follow_up = changed;
+            if changed {
+                self.changed_at = Some(now);
+            }
+            self.sent = Some((*keys, now, drawn));
+            if self.chance() < self.cfg.loss {
+                return None;
+            }
+        }
+        Some(now + self.one_way())
+    }
+
+    /// Half the ping, and up to `jitter` more.
+    fn one_way(&mut self) -> Duration {
+        let r = self.chance();'''
+
+[[patch]]
+id = "steady-own-motion-frame"
+why = "the keys leave as messages"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+fn = "frame"
+find = '''
+let up = now + self.one_way();
+        self.to_sim.push_back((up, keys));'''
+replace = '''
+// aurora-local-patch: steady-own-motion-frame
+        if let Some(up) = self.message(now, &keys) {
+            self.to_sim.push_back((up, keys));
+        }'''
+
+[[patch]]
+id = "steady-own-motion-lost-report"
+why = "a terse position report may be lost; signals and sits are not"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "regex"
+fn = "report"
+pattern = '''(?m)^[ \t]*self\.send\(now, Delivery::Event\(Box::new\(ev\), now\)\);$'''
+replace = '''
+            // aurora-local-patch: steady-own-motion-lost-report
+            if self.cfg.loss <= 0.0 || self.chance() >= self.cfg.loss {
+                self.send(now, Delivery::Event(Box::new(ev), now));
+            }'''
+
+[[patch]]
+id = "steady-own-motion-same-keys"
+why = "what a message would differ by"
+paths = ["crates/aurora-viewer/src/demo_link.rs"]
+op = "literal"
+find = '''/// `AgentState::simulate_locally`'s centre above the land.'''
+replace = '''
+// aurora-local-patch: steady-own-motion-same-keys
+/// Whether two frames' keys make the same AgentUpdate (the body within 2.5°).
+fn same_keys(a: &Keys, b: &Keys) -> bool {
+    let held = |k: &Keys| {
+        let i = k.input;
+        [
+            i.forward,
+            i.back,
+            i.strafe_left,
+            i.strafe_right,
+            i.up,
+            i.down,
+            i.turn_left,
+            i.turn_right,
+            i.nudge_fb,
+            i.nudge_lr,
+            i.stop,
+            k.flying,
+            k.running,
+        ]
+    };
+    held(a) == held(b) && (a.yaw - b.yaw).abs() < 0.044
+}
+
+/// `AgentState::simulate_locally`'s centre above the land.'''
+
+[[patch]]
+id = "steady-own-motion-docs"
+why = "the two new parts of AURORA_DEMO_LINK"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''0.5 s velocity ramp, coasting after release and full speed despite NUDGE.'''
+replace = '''
+0.5 s velocity ramp, coasting after release and full speed despite NUDGE.
+  `steady` forces the Steady movement. `loss=<percent>` drops that share of
+  the key messages and of our terse position reports (never the animation or
+  sit events); the keys then leave as AgentUpdates do, repeats of Steady
+  included. A bad link: `AURORA_DEMO_LINK=800,jitter=1200,loss=20,steady`.
+  <!-- // aurora-local-patch: steady-own-motion-docs -->'''

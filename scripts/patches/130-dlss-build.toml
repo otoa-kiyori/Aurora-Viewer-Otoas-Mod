@@ -1,0 +1,41 @@
+# NVIDIA DLSS is part of this build.
+#
+# Upstream keeps DLSS behind the `dlss` build feature, off by default
+# (docs/DLSS.md: the published downloads do not have it, a user builds it
+# for their own use). This patch makes `dlss` a default feature of the
+# viewer crate, so that this build, its lint and its tests include DLSS
+# with no extra flag. It adds no code and no dependency: `aurora-version`,
+# which the feature brings into aurora-render, is already in Cargo.lock.
+#
+# What the user gets is upstream's DLSS, unchanged:
+#  - nothing of NVIDIA's is shipped, downloaded, built or loaded until the
+#    user asks: Preferences › Graphics › Anti-aliasing offers NVIDIA DLSS
+#    beside FSR, and choosing it shows NVIDIA's licence before the viewer
+#    installs anything (dlss_install/), or scripts/dlss-setup.sh does;
+#  - the defaults stay upstream's: the anti-aliasing SMAA, and DLSS, Ray
+#    Reconstruction, frame generation and Reflex off until chosen;
+#  - without the files in the DLSS folder the viewer logs it and FSR draws.
+#
+# Keep a build with it for yourself (docs/DLSS.md): it is not to be
+# redistributed.
+#
+# The patches that touch the present path and the scene pass were checked
+# against the code this feature compiles: 86-minimize-stall watches frame
+# generation's presents, 90-scene-impostors declares Ray Reconstruction's
+# target. Neither needs this patch, and this one needs no other.
+#
+# Drop it to go back to upstream's build without DLSS.
+
+[[patch]]
+id = "dlss-build-default"
+why = "DLSS in this build: the viewer's `dlss` feature on by default"
+# Off on 2026-11-30 at the user's request: the 555 driver refuses the SDK version upstream pins; switch on again by removing this line.
+enabled = false
+paths = ["crates/aurora-viewer/Cargo.toml"]
+op = "literal"
+find = '''dlss = ["aurora-render/dlss"]'''
+replace = '''dlss = ["aurora-render/dlss"]
+# aurora-local-patch: dlss-build-default
+# DLSS is part of this build (local patch 130-dlss-build): nothing of
+# NVIDIA's is installed or loaded until the user chooses it in Preferences.
+default = ["dlss"]'''

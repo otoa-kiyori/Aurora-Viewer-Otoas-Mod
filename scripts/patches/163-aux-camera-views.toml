@@ -1,0 +1,282 @@
+# Two camera views of the user's own, AUX1 and AUX2.
+#
+# Two more choices beside Rear, Front, Side and Shoulder, for quick camera
+# changes. Each is the Rear template until the user saves the camera into it
+# (the view's right click, as the others); "reset" goes back to that template,
+# not to a saved Rear. Shown in the Controls window (Aurora style 3 + 3;
+# Legacy style after Shoulder), the system island's camera menu and
+# Preferences > Camera. The Legacy style's small window is left as it is.
+#
+# Saved as the views' names ("Aux1", "Aux2"). A build without them reads such
+# a name as not understood: only the view in use falls back to Rear, the
+# camera's place stays (tolerant.rs). Such a build does not know the two
+# saved views and leaves them out when it next saves.
+
+[[patch]]
+id = "aux-camera-views-enum"
+why = "the two views"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+    /// TPP.xml ("Shoulder View").
+    Shoulder,
+'''
+replace = '''/// TPP.xml ("Shoulder View").
+    Shoulder,
+    // aurora-local-patch: aux-camera-views-enum
+    /// The user's own: the Rear template until saved.
+    Aux1,
+    /// The second of the user's own.
+    Aux2,'''
+
+[[patch]]
+id = "aux-camera-views-all"
+why = "listed with the others, Custom still last"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+    pub const ALL: [CameraPreset; 5] = [
+        CameraPreset::Rear,
+        CameraPreset::Front,
+        CameraPreset::Side,
+        CameraPreset::Shoulder,
+        CameraPreset::Custom,
+    ];
+'''
+replace = '''// aurora-local-patch: aux-camera-views-all
+    pub const ALL: [CameraPreset; 7] = [
+        CameraPreset::Rear,
+        CameraPreset::Front,
+        CameraPreset::Side,
+        CameraPreset::Shoulder,
+        CameraPreset::Aux1,
+        CameraPreset::Aux2,
+        CameraPreset::Custom,
+    ];'''
+
+[[patch]]
+id = "aux-camera-views-label"
+why = "AUX1 and AUX2"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            CameraPreset::Shoulder => aurora_i18n::tr!("camera-settings-shoulder-view"),
+'''
+replace = '''CameraPreset::Shoulder => aurora_i18n::tr!("camera-settings-shoulder-view"),
+            // aurora-local-patch: aux-camera-views-label
+            CameraPreset::Aux1 => aurora_i18n::tr!("camera-settings-aux1-view"),
+            CameraPreset::Aux2 => aurora_i18n::tr!("camera-settings-aux2-view"),'''
+
+[[patch]]
+id = "aux-camera-views-template"
+why = "the Rear view's numbers, shared"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            CameraPreset::Rear => ([-3.0, 0.0, 0.75], [1.0, 0.0, 1.0], 1.0),
+'''
+replace = '''// aurora-local-patch: aux-camera-views-template
+            CameraPreset::Rear | CameraPreset::Aux1 | CameraPreset::Aux2 => ([-3.0, 0.0, 0.75], [1.0, 0.0, 1.0], 1.0),'''
+
+[[patch]]
+id = "aux-camera-views-name"
+why = "a position saved under the view's name goes into the view, as for the others"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            (CameraPreset::Shoulder, "TPP View"),
+'''
+replace = '''(CameraPreset::Shoulder, "TPP View"),
+            // aurora-local-patch: aux-camera-views-name
+            (CameraPreset::Aux1, "AUX1 View"),
+            (CameraPreset::Aux2, "AUX2 View"),'''
+
+[[patch]]
+id = "aux-camera-views-saved"
+why = "what the user saved into them"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+    pub shoulder: Option<ViewValues>,
+'''
+replace = '''pub shoulder: Option<ViewValues>,
+    // aurora-local-patch: aux-camera-views-saved
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aux1: Option<ViewValues>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aux2: Option<ViewValues>,'''
+
+[[patch]]
+id = "aux-camera-views-slot"
+why = "saved and restored"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            CameraPreset::Shoulder => Some(&mut self.shoulder),
+'''
+replace = '''CameraPreset::Shoulder => Some(&mut self.shoulder),
+            // aurora-local-patch: aux-camera-views-slot
+            CameraPreset::Aux1 => Some(&mut self.aux1),
+            CameraPreset::Aux2 => Some(&mut self.aux2),'''
+
+[[patch]]
+id = "aux-camera-views-get"
+why = "read back"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            CameraPreset::Shoulder => self.shoulder,
+'''
+replace = '''CameraPreset::Shoulder => self.shoulder,
+            // aurora-local-patch: aux-camera-views-get
+            CameraPreset::Aux1 => self.aux1,
+            CameraPreset::Aux2 => self.aux2,'''
+
+[[patch]]
+id = "aux-camera-views-test"
+why = "saved, reloaded, still in use; what a build without them reads"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+mod saved_view_tests {
+    use super::*;
+'''
+replace = '''mod saved_view_tests {
+    use super::*;
+
+    // aurora-local-patch: aux-camera-views-test
+    #[test]
+    fn an_aux_view_comes_back_and_costs_an_older_build_only_its_name() {
+        let mut camera = CameraSettings::default();
+        let mut saved = SavedViews::default();
+        assert_eq!(CameraPreset::Aux1.view(&saved), CameraPreset::Rear.view(&saved));
+        let (cam, focus) = ([1.8, -0.6, 0.4], [0.2, 0.1, 0.9]);
+        assert!(camera.save_view(CameraPreset::Aux1, cam, focus, &mut saved));
+        let file = serde_json::to_value(&camera).unwrap();
+        let restarted: CameraSettings = serde_json::from_value(file.clone()).unwrap();
+        let loaded: SavedViews = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(
+            (restarted.preset, restarted.camera_offset, loaded),
+            (CameraPreset::Aux1, cam, saved)
+        );
+
+        #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+        enum Older {
+            #[default]
+            Rear,
+            Front,
+            Side,
+            Shoulder,
+            Custom,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct OlderCamera {
+            preset: Older,
+            camera_offset: [f32; 3],
+        }
+        let older = crate::tolerant::from_value::<OlderCamera>(file, "test.json").expect("readable");
+        assert_eq!((older.value.preset, older.value.camera_offset), (Older::Rear, cam));
+        assert_eq!(older.dropped, ["preset"]);
+    }'''
+
+[[patch]]
+id = "aux-camera-views-chips"
+why = "the Aurora style's six, on the empty half of the second row"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+        // the four views of Preferences › Camera, in one click
+        let presets = [
+            (CameraPreset::Rear, "user"),
+            (CameraPreset::Front, "user-circle"),
+            (CameraPreset::Side, "user-square"),
+            (CameraPreset::Shoulder, "user-scan"),
+        ];
+'''
+replace = '''// the views of Preferences › Camera, in one click
+        // aurora-local-patch: aux-camera-views-chips
+        let presets = [
+            (CameraPreset::Rear, "user"),
+            (CameraPreset::Front, "user-circle"),
+            (CameraPreset::Side, "user-square"),
+            (CameraPreset::Shoulder, "user-scan"),
+            (CameraPreset::Aux1, "square-number-1-filled"),
+            (CameraPreset::Aux2, "square-number-2-filled"),
+        ];'''
+
+[[patch]]
+id = "aux-camera-views-columns"
+why = "three columns at most: 3 + 3, never 4 + 2"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+        let columns = ((width + ROW_GAP) / (widest + ROW_GAP)).floor().clamp(1.0, 4.0) as usize;
+'''
+replace = '''// aurora-local-patch: aux-camera-views-columns
+        let columns = ((width + ROW_GAP) / (widest + ROW_GAP)).floor().clamp(1.0, 3.0) as usize;'''
+
+[[patch]]
+id = "aux-camera-views-classic"
+why = "the Legacy style's window, after Shoulder; the row wraps"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+        for preset in [CameraPreset::Front, CameraPreset::Side, CameraPreset::Rear, CameraPreset::Shoulder] {
+'''
+replace = '''// aurora-local-patch: aux-camera-views-classic
+        for preset in [
+            CameraPreset::Front,
+            CameraPreset::Side,
+            CameraPreset::Rear,
+            CameraPreset::Shoulder,
+            CameraPreset::Aux1,
+            CameraPreset::Aux2,
+        ] {'''
+
+[[patch]]
+id = "aux-camera-views-short"
+why = "their own name on the button, and no arm that hides a view"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+        CameraPreset::Shoulder => aurora_i18n::tr!("controls-view-shoulder"),
+        _ => aurora_i18n::tr!("controls-view-rear"),
+'''
+replace = '''CameraPreset::Shoulder => aurora_i18n::tr!("controls-view-shoulder"),
+        // aurora-local-patch: aux-camera-views-short
+        CameraPreset::Aux1 | CameraPreset::Aux2 => preset.label(),
+        CameraPreset::Rear | CameraPreset::Custom => aurora_i18n::tr!("controls-view-rear"),'''
+
+[[patch]]
+id = "aux-camera-views-en"
+why = "English"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "literal"
+find = "camera-settings-shoulder-view = Shoulder view"
+replace = '''camera-settings-shoulder-view = Shoulder view
+# // aurora-local-patch: aux-camera-views-en
+camera-settings-aux1-view = AUX1
+camera-settings-aux2-view = AUX2'''
+
+[[patch]]
+id = "aux-camera-views-fr"
+why = "French"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "literal"
+find = "camera-settings-shoulder-view = Vue épaule"
+replace = '''camera-settings-shoulder-view = Vue épaule
+# // aurora-local-patch: aux-camera-views-fr
+camera-settings-aux1-view = AUX1
+camera-settings-aux2-view = AUX2'''
+
+[[patch]]
+id = "aux-camera-views-ja"
+why = "Japanese"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "literal"
+find = "camera-settings-shoulder-view = 肩越しの視点"
+replace = '''camera-settings-shoulder-view = 肩越しの視点
+# // aurora-local-patch: aux-camera-views-ja
+camera-settings-aux1-view = AUX1
+camera-settings-aux2-view = AUX2'''

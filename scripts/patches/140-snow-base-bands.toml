@@ -1,0 +1,175 @@
+# Aurora Weather: deep snow's base map kept fresh a band of rows a frame,
+# not whole in one frame a second.
+#
+# What: with Deep snow on, the base map (what deep snow lies on round my
+# avatar, 1024 texels a side at 8 cm; upstream 3a290ef11, #6012) is drawn
+# again once a second for as long as snow falls or lies, whole, in one
+# frame. Its shader is the dearest of the weather's for each texel (121
+# readings of the shelter map, then a search that reads 32 more for each
+# level texel it tries): cheap over open terrain, where the search ends at
+# once, and many times dearer over what stands in a furnished place. That
+# one frame a second paid for all of it: a hitch each second, the longer
+# the farther deep snow reaches (its rectangle is 7 times the default's at
+# the 40 m reach), while nothing in view changed.
+#
+# Here the same texels are drawn again as often, spread over the frames: a
+# band of the rectangle's rows each frame, the share of it that the time
+# since the last frame is of the second. Every texel is still drawn from
+# the shelter map once a second, and reads nothing of the base map itself,
+# so the map holds what the whole drawing gave it; deep snow looks the
+# same. The map is still drawn whole, and cleared, when it is new or its
+# corner moved (my avatar walked 2.56 m on).
+#
+# One difference, on purpose: with the shadows off the shelter map is drawn
+# again at most once a second and the base map followed it at once, whole;
+# it now follows within the second, band by band.
+#
+# AURORA_SNOW_BASE_WHOLE=1 draws it whole once a second as before, for a
+# launch, to measure one against the other (docs/TESTING.md).
+#
+# How: files/snow-base-bands/snow_rows.rs (unit-tested) gives the
+# rows of each frame; the pass keeps the other rows (load, not clear) and
+# copies the band alone.
+#
+# Needs no other patch. Apply or skip the whole file.
+
+[[patch]]
+id = "snow-base-bands-file"
+why = "the rows drawn each frame, and their tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/snow_rows.rs"]
+source = "files/snow-base-bands/snow_rows.rs"
+
+[[patch]]
+id = "snow-base-bands-mod"
+why = "its module"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "mod soft_shadows;"
+replace = """mod snow_rows; // aurora-local-patch: snow-base-bands-mod
+mod soft_shadows;"""
+
+[[patch]]
+id = "snow-base-bands-field"
+why = "where the next band starts"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "snow_base_drawn: Option<(Option<(Mat4, Instant)>, [f32; 2], Instant)>,"
+replace = """snow_base_drawn: Option<(Option<(Mat4, Instant)>, [f32; 2], Instant)>,
+    // aurora-local-patch: snow-base-bands-field
+    /// Which rows of the base map are drawn next (snow_rows.rs).
+    snow_base_bands: crate::snow_rows::Bands,"""
+
+[[patch]]
+id = "snow-base-bands-new"
+why = "from its first row"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "snow_base_drawn: None,"
+replace = """snow_base_drawn: None,
+            snow_base_bands: Default::default(), // aurora-local-patch: snow-base-bands-new"""
+
+[[patch]]
+id = "snow-base-bands-due"
+why = "whole when new or moved, else a band each frame"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """let base_due = self
+            .snow_base_drawn
+            .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);"""
+replace = """// aurora-local-patch: snow-base-bands-due
+        // (whole when it is new or its corner moved; else a band of its rows
+        // each frame, all of them each `SHELTER_REFRESH`, where it was drawn
+        // whole once each: snow_rows.rs. AURORA_SNOW_BASE_WHOLE: as
+        // before, to compare)
+        let base_was = self.snow_base_drawn;
+        let base_as_before = crate::snow_rows::whole_asked();
+        let base_whole = base_as_before || base_was.is_none_or(|(_, corner, _)| corner != base_now.1);
+        let base_due =
+            !base_as_before || base_was.is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
+        let base_share = base_was.map_or(1.0, |(_, _, at)| at.elapsed().as_secs_f32() / SHELTER_REFRESH.as_secs_f32());"""
+
+[[patch]]
+id = "snow-base-bands-rows"
+why = "the frame's rows of the rectangle"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = "let drawn = snow_base_drawn_rect(f.rain_look.trail_centre, base_corner, reach);"
+replace = """// aurora-local-patch: snow-base-bands-rows
+            let drawn = snow_base_drawn_rect(f.rain_look.trail_centre, base_corner, reach);
+            let drawn = self.snow_base_bands.next(base_whole, drawn, base_share);"""
+
+[[patch]]
+id = "snow-base-bands-load"
+why = "a band keeps the other rows"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """label: Some("snow base"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_base_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"""
+replace = """label: Some("snow base"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_base_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            // aurora-local-patch: snow-base-bands-load
+                            // (a band: the other rows kept)
+                            load: if base_whole {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },"""
+
+[[patch]]
+id = "snow-base-bands-copy"
+why = "a band copied alone"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """encoder.copy_texture_to_texture(
+                self.water_effects.snow_base_target.as_image_copy(),
+                self.water_effects.snow_base.as_image_copy(),
+                size,
+            );"""
+replace = """// aurora-local-patch: snow-base-bands-copy
+            // (a band: its rows alone)
+            let (origin, size) = if base_whole {
+                (wgpu::Origin3d::ZERO, size)
+            } else {
+                (
+                    wgpu::Origin3d {
+                        x: drawn[0],
+                        y: drawn[1],
+                        z: 0,
+                    },
+                    wgpu::Extent3d {
+                        width: drawn[2].max(1),
+                        height: drawn[3].max(1),
+                        depth_or_array_layers: 1,
+                    },
+                )
+            };
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin,
+                    ..self.water_effects.snow_base_target.as_image_copy()
+                },
+                wgpu::TexelCopyTextureInfo {
+                    origin,
+                    ..self.water_effects.snow_base.as_image_copy()
+                },
+                size,
+            );"""
+
+[[patch]]
+id = "snow-base-bands-doc"
+why = "the testing guide: the launch variable that compares"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "| `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |"
+replace = """| `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_SNOW_BASE_WHOLE=1` | Deep snow's base map drawn whole once a second, as before it was drawn a band of rows a frame (local patch set), to compare `g_wm_base` <!-- // aurora-local-patch: snow-base-bands-doc --> |"""

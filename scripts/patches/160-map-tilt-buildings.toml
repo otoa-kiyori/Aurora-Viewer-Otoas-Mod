@@ -1,0 +1,241 @@
+# Buildings on the tilted world map.
+#
+# Upstream's far terrain keeps a survey of each region it has seen
+# (far_terrain/survey.rs): colors from above and the heights of what stands,
+# which its far view draws as blocks. The world map shows none. Added here,
+# in the tilted view only:
+# - files/map-tilt-buildings/map_buildings.rs reads the kept surveys off the
+#   main thread, without touching the files' times, and keeps the biggest 64
+#   boxes of a region.
+# - files/map-tilt-buildings/tilt_buildings.rs draws each as a roof and the
+#   walls turned to the eye, on the land, from about 64 points a region, about
+#   6000 boxes a frame at most.
+# - A layer switch "Buildings in 3D view" (the map's layer options; the side
+#   panel in the Legacy style), saved, on by default: it adds drawing time.
+# Only regions surveyed while Far terrain was on have boxes. Nothing is asked
+# of the grid and nothing new is kept.
+#
+# Needs 156-map-tilt-heights (and so 155): the boxes stand on 156's raised
+# land and take its height scale (`lift` and RAISE in its tilt/relief.rs),
+# 156's tile order draws the farther ones first, and its grid name says whose
+# surveys may be read. Apply or skip the whole file.
+
+[[patch]]
+id = "map-tilt-buildings-store"
+why = "the surveys' boxes, read off the main thread"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/far_terrain/map_buildings.rs"]
+source = "files/map-tilt-buildings/map_buildings.rs"
+
+[[patch]]
+id = "map-tilt-buildings-store-mod"
+why = "declare the reader"
+paths = ["crates/aurora-viewer/src/far_terrain/mod.rs"]
+op = "literal"
+find = "pub mod map_heights;"
+replace = '''// aurora-local-patch: map-tilt-buildings-store-mod
+pub mod map_buildings;
+pub mod map_heights;'''
+
+[[patch]]
+id = "map-tilt-buildings-module"
+why = "the boxes on the tilted view"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_buildings.rs"]
+source = "files/map-tilt-buildings/tilt_buildings.rs"
+
+[[patch]]
+id = "map-tilt-buildings-mod"
+why = "a part of the tilted view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = '''/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+replace = '''#[path = "tilt_buildings.rs"]
+pub(super) mod buildings; // aurora-local-patch: map-tilt-buildings-mod
+
+/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+
+[[patch]]
+id = "map-tilt-buildings-field"
+why = "the boxes in view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "bend: f32,"
+replace = '''bend: f32,
+    // aurora-local-patch: map-tilt-buildings-field
+    buildings: Option<buildings::Buildings>,'''
+
+[[patch]]
+id = "map-tilt-buildings-field-init"
+why = "none until asked"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "eye: rect.height().max(1.0) * EYE,"
+replace = '''eye: rect.height().max(1.0) * EYE,
+            // aurora-local-patch: map-tilt-buildings-field-init
+            buildings: None,'''
+
+[[patch]]
+id = "map-tilt-buildings-paint"
+why = "drawn with their tile, after its boundaries: a box hides the light behind it"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "regex"
+pattern = '\n    \}\n\n    /// The sky, and the sea up to the horizon\.'
+replace = '''
+
+        self.paint_buildings(painter, x, y, size); // aurora-local-patch: map-tilt-buildings-paint\g<0>'''
+
+[[patch]]
+id = "map-tilt-buildings-demo"
+why = "AURORA_DEMO_MAP=tilt shows made-up houses"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "self.relief.demo();"
+replace = '''// aurora-local-patch: map-tilt-buildings-demo
+        self.buildings.demo();
+        self.relief.demo();'''
+
+[[patch]]
+id = "map-tilt-buildings-state"
+why = "where the boxes come from"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "relief: tilt::relief::Source,"
+replace = '''// aurora-local-patch: map-tilt-buildings-state
+    buildings: tilt::buildings::Source,
+    relief: tilt::relief::Source,'''
+
+[[patch]]
+id = "map-tilt-buildings-state-init"
+why = "nothing read yet"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "relief: Default::default(),"
+replace = '''// aurora-local-patch: map-tilt-buildings-state-init
+            buildings: Default::default(),
+            relief: Default::default(),'''
+
+[[patch]]
+id = "map-tilt-buildings-call"
+why = "found for this frame, while their layer is on"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "let info = level <= DRAW_SIMINFO_THRESHOLD;"
+replace = '''let info = level <= DRAW_SIMINFO_THRESHOLD;
+        // aurora-local-patch: map-tilt-buildings-call
+        let proj = self.with_buildings(proj, painter.ctx(), world, opts.world_buildings, rect, ppm);'''
+
+[[patch]]
+id = "map-tilt-buildings-grid"
+why = "whose surveys may be read"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "self.worldmap_ui.set_relief_grid(self.far_grid().filter(|_| self.in_world()));"
+replace = '''self.worldmap_ui.set_relief_grid(self.far_grid().filter(|_| self.in_world()));
+                // aurora-local-patch: map-tilt-buildings-grid
+                self.worldmap_ui.set_buildings_grid(self.far_grid().filter(|_| self.in_world()));'''
+
+[[patch]]
+id = "map-tilt-buildings-setting"
+why = "the layer, saved"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = '''pub world_scale: f32,'''
+replace = '''pub world_scale: f32,
+    /// The tilted map's buildings, from the regions' surveys.
+    // aurora-local-patch: map-tilt-buildings-setting
+    pub world_buildings: bool,'''
+
+[[patch]]
+id = "map-tilt-buildings-setting-default"
+why = "on unless switched off"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "world_people: true,"
+replace = '''// aurora-local-patch: map-tilt-buildings-setting-default
+            world_buildings: true,
+            world_people: true,'''
+
+[[patch]]
+id = "map-tilt-buildings-option"
+why = "the switch in the map's layer options"
+paths = ["crates/aurora-viewer/src/ui/worldmap/overlay.rs"]
+op = "literal"
+find = '''aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
+                            &mut opts.world_double_click_tp,
+                        );'''
+replace = '''aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
+                            &mut opts.world_double_click_tp,
+                        );
+                        // aurora-local-patch: map-tilt-buildings-option
+                        crate::ui::menu::toggle(
+                            ui,
+                            p,
+                            "building-community",
+                            aurora_i18n::tr!("ui-worldmap-buildings"),
+                            &mut opts.world_buildings,
+                        );'''
+
+[[patch]]
+id = "map-tilt-buildings-legend"
+why = "and in the Legacy style's side panel, under the view's buttons"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "ui.horizontal(|ui| self.tilt_buttons(ui, p, Vec2::splat(ui.spacing().interact_size.y)));"
+replace = '''ui.horizontal(|ui| self.tilt_buttons(ui, p, Vec2::splat(ui.spacing().interact_size.y)));
+        // aurora-local-patch: map-tilt-buildings-legend
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_buildings,
+            aurora_i18n::tr!("ui-worldmap-buildings"),
+            Some("building-community"),
+            p.ink,
+        );'''
+
+[[patch]]
+id = "map-tilt-buildings-icon-svg"
+why = "Tabler's building-community, outline"
+paths = ["crates/aurora-viewer/assets/icons/tabler/outline/building-community.svg"]
+op = "add_file"
+source = "files/map-tilt-buildings/building-community.svg"
+
+[[patch]]
+id = "map-tilt-buildings-icon"
+why = "bundle the switch's icon (no filled one of buildings exists)"
+paths = ["crates/aurora-viewer/src/ui/icons.rs"]
+op = "literal"
+find = '"building-castle",'
+replace = '''"building-castle",
+    // aurora-local-patch: map-tilt-buildings-icon
+    "building-community",'''
+
+[[patch]]
+id = "map-tilt-buildings-text-en"
+why = "the switch's text"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-buildings-text-en
+ui-worldmap-buildings = Buildings in 3D view'''
+
+[[patch]]
+id = "map-tilt-buildings-text-fr"
+why = "the switch's text, in French"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-buildings-text-fr
+ui-worldmap-buildings = Bâtiments en vue 3D'''
+
+[[patch]]
+id = "map-tilt-buildings-text-ja"
+why = "the switch's text, in Japanese"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-buildings-text-ja
+ui-worldmap-buildings = 3D表示の建物'''

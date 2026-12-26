@@ -1,0 +1,641 @@
+# A minimized or hidden window is not a graphics card that stopped answering.
+#
+# On KDE Plasma Wayland with an NVIDIA card and vsync on (Fifo), the driver's
+# vkQueuePresentKHR waits, with no limit, for a frame callback the compositor
+# does not send to a hidden window. Upstream's present gate (#7008,
+# present_gate.rs) now bounds the render thread's own presents, where the
+# compositor has no wp_fifo_manager_v1. This file keeps the two things that
+# gate leaves out.
+#
+# 1. Frame generation (FSR, upstream frame_gen.rs; off by default) presents on
+# its own pacing thread, which blocked in that present; switching frame
+# generation off then joined the blocked thread for ever. The
+# `minimize-stall-gate-*` steps send its presents through the same gate
+# (present_gate_paced.rs): asked before the acquire, at most present_gate's
+# WAIT, and tagged before the present. Not shown: nothing is acquired or
+# presented and the frame's images go back to the render thread. The render
+# thread's first present after frame generation stops waits for the pacing
+# thread's last tag; a present without a tag (VR mirror, DLSS presenter, no
+# Fifo) lets it go, as does a remade swapchain. A present the driver refuses
+# lets its tag go on the second queue. Through wgpu's queue it cannot be seen
+# (wgpu drops the present's status), as for upstream's own presents: the tag
+# then stays until the swapchain is remade. Only in Fifo with a windowing side: everywhere else the
+# presents are upstream's. A window the pacing thread skips is reported as not
+# shown. The late-copy timing is off in Fifo, so the wait is never counted as a
+# late copy, and it sits where the driver waits anyway.
+# Not covered: DLSS frame generation's presenter (sl-ngx) presents on its own
+# thread without the gate; patch 130 is disabled.
+#
+# 2. The watch (every other step), for a present the gate does not wait for:
+# a compositor with wp_fifo_manager_v1 whose driver does not use it, and
+# DLSS's two-present fallback. The render thread notes when it is inside
+# `present`, and whether the GPU had finished every frame before the presented
+# one when it began (a bounded wait, GPU_WAIT, while the frame pacing is
+# active; a check without waiting otherwise). A frame kept inside `present`
+# with the GPU caught up while the window is not in front is the compositor's:
+# the drawing pauses, the main loop goes on as during a stall (world, network,
+# sound, 20 frames a second), no notice, no "GPU stall" in the crash session.
+# Everything else counts as before: a wait outside present (acquire, fences), a
+# present begun with the GPU behind, and a present that keeps the frame once
+# the window is in front again, counted from then
+# (files/minimize-stall/present_watch.rs, with tests). The stall notice counts
+# the hold less the render thread's one-time setup (upstream's
+# `stalled_outside_setup`), with the same excuse.
+#
+# The two parts are independent. Drop part 1 once upstream's pacing thread goes
+# through its gate; drop part 2 once upstream excuses a hidden window's present
+# wherever it can wait.
+
+[[patch]]
+id = "minimize-stall-module"
+why = "the present watch and the pure rules that excuse a hidden window's present, with tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/present_watch.rs"]
+source = "files/minimize-stall/present_watch.rs"
+
+[[patch]]
+id = "minimize-stall-mod"
+why = "declare the module beside the presentation one"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "pub mod present_gate;"
+replace = """pub mod present_gate;
+mod present_watch; // aurora-local-patch: minimize-stall-mod"""
+
+[[patch]]
+id = "minimize-stall-watch-field"
+why = "the watch travels with the frames' GPU news, shared by the render thread and the main thread"
+paths = ["crates/aurora-render/src/pacing.rs"]
+op = "literal"
+find = """bound: Mutex<Option<(u64, Instant)>>,
+}"""
+replace = """bound: Mutex<Option<(u64, Instant)>>,
+    /// The render thread inside `present`, and whether the GPU was caught
+    /// up then (present_watch.rs).
+    // aurora-local-patch: minimize-stall-watch-field
+    pub(crate) present: crate::present_watch::PresentWatch,
+}"""
+
+[[patch]]
+id = "minimize-stall-watch-new"
+why = "the watch starts empty"
+paths = ["crates/aurora-render/src/pacing.rs"]
+op = "literal"
+find = """news: Condvar::new(),"""
+replace = """news: Condvar::new(),
+            present: Default::default(), // aurora-local-patch: minimize-stall-watch-new"""
+
+[[patch]]
+id = "minimize-stall-present"
+why = "note the present and whether the GPU had finished the frames before it (the world frame's present)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """dlss.fg_presenting(true));
+            self.queue.present(t);
+            #[cfg(windows)]
+            drop(fg_setup);"""
+replace = """dlss.fg_presenting(true));
+                // aurora-local-patch: minimize-stall-present
+                // a present that then waits with the GPU caught up is the
+                // compositor's (a hidden window), not a GPU stall: present_watch.rs
+                let gpu_done = self.earlier_frames_done(index);
+                self.gpu_frames.present.enter(gpu_done);
+                self.queue.present(t);
+                self.gpu_frames.present.leave();
+                #[cfg(windows)]
+                drop(fg_setup);"""
+
+[[patch]]
+id = "minimize-stall-present-alone"
+why = "goes with minimize-stall-present: the interface-only present while video memory is full"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """dlss.fg_presenting(false)
+                    });
+                    self.queue.present(t);"""
+replace = """dlss.fg_presenting(false)
+                    });
+                    // aurora-local-patch: minimize-stall-present-alone
+                    // (the same as minimize-stall-present)
+                    let gpu_done = self.earlier_frames_done(index);
+                    self.gpu_frames.present.enter(gpu_done);
+                    self.queue.present(t);
+                    self.gpu_frames.present.leave();"""
+
+[[patch]]
+id = "minimize-stall-present-fg"
+why = "goes with minimize-stall-present: frame generation's fallback presents the generated frame first (DLSS)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """self.queue.present(held);"""
+replace = """// aurora-local-patch: minimize-stall-present-fg
+            // (the same as minimize-stall-present, for both images)
+            let gpu_done = self.earlier_frames_done(index);
+            self.gpu_frames.present.enter(gpu_done);
+            self.queue.present(held);
+            self.gpu_frames.present.leave();"""
+
+[[patch]]
+id = "minimize-stall-present-fg-real"
+why = "goes with minimize-stall-present-fg: the real frame in the second window image"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """fg.presented_real += 1;
+                        }
+                        self.queue.present(t);"""
+replace = """fg.presented_real += 1;
+                        }
+                        // aurora-local-patch: minimize-stall-present-fg-real
+                        self.gpu_frames.present.enter(gpu_done);
+                        self.queue.present(t);
+                        self.gpu_frames.present.leave();"""
+
+[[patch]]
+id = "minimize-stall-earlier-done"
+why = "the bounded wait for the frames before the one presented, on the render thread"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """/// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not"""
+replace = """/// Whether the GPU has finished every frame before `frame`, waiting at
+    /// most [`crate::main_thread::GPU_WAIT`] while the frame pacing is
+    /// active, and not at all otherwise (`present_watch::earlier_frames_wait`,
+    /// as upstream's `finish_frames_before`): asked right before `frame` is
+    /// presented, so that a present that then waits is known not to wait
+    /// for our own work (present_watch.rs). Only the frames before: the one
+    /// presented is already submitted, the GPU keeps drawing meanwhile.
+    /// Done here, on the thread that submits and presents (a wait on the
+    /// device holds its locks).
+    // aurora-local-patch: minimize-stall-earlier-done
+    fn earlier_frames_done(&self, frame: u64) -> bool {
+        let Some(index) = self.gpu_frames.before(frame) else {
+            return !self.lost.get();
+        };
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(crate::present_watch::earlier_frames_wait(
+                self.gpu_frames.active(),
+                crate::main_thread::GPU_WAIT,
+            )),
+        };
+        matches!(self.lost.poll_with(&self.device, wait), Some(Ok(_)))
+    }
+
+    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not"""
+
+[[patch]]
+id = "minimize-stall-fields"
+why = "the renderer's side: a hold excused as the compositor's, and whether the window is in front"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "literal"
+find = """stalled: bool,"""
+replace = """stalled: bool,
+    // aurora-local-patch: minimize-stall-fields
+    /// The frame held is the compositor's (a hidden window, present_watch.rs):
+    /// drawing paused, no GPU stall.
+    paused: bool,
+    /// The stall of the frame held is in the log.
+    stall_logged: bool,
+    /// When the frame held was last the compositor's: a hold that goes on
+    /// once the window is in front again counts from then.
+    excused_at: Option<Instant>,
+    /// Focused, not minimized nor hidden (`set_in_front`, each frame).
+    in_front: bool,"""
+
+[[patch]]
+id = "minimize-stall-init"
+why = "start in front, nothing held"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "literal"
+find = """stalled: false,"""
+replace = """stalled: false,
+            // aurora-local-patch: minimize-stall-init
+            paused: false,
+            stall_logged: false,
+            excused_at: None,
+            in_front: true,"""
+
+[[patch]]
+id = "minimize-stall-stalled-for"
+why = "a frame the compositor keeps is no GPU stall; one kept on once the window is back counts from then"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "replace_fn_body"
+fn = "stalled_for"
+impl = "Renderer"
+expect_sig = 'pub fn stalled_for\(&self\) -> Option<Duration>'
+body = '''
+let Host::Thread { owner, .. } = &self.host else {
+    return None;
+};
+// a hidden window's present: the compositor's, not the GPU's (present_watch.rs)
+if !self.stalled || self.compositor_holds() {
+    return None;
+}
+let held = owner.held_for()?;
+// (past STALL_AFTER only, as before: the main thread may stop waiting sooner)
+let counted = crate::present_watch::counted_stall(held, self.excused_at.map(|at| at.elapsed()));
+(counted >= STALL_AFTER).then_some(counted)
+'''
+
+[[patch]]
+id = "minimize-stall-outside-setup"
+why = "goes with minimize-stall-stalled-for: what the stall notice counts (the hold less the render thread's setup) excuses the compositor's hold the same way"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "replace_fn_body"
+fn = "stalled_outside_setup"
+impl = "Renderer"
+expect_sig = 'pub fn stalled_outside_setup\(&self\) -> Option<Duration>'
+body = '''
+let Host::Thread { owner, .. } = &self.host else {
+    return None;
+};
+// a hidden window's present: the compositor's, not the GPU's (present_watch.rs)
+if !self.stalled || self.compositor_holds() {
+    return None;
+}
+let held = owner.held_outside_setup()?;
+// (a hold kept on once the window is in front again counts from then)
+let counted = crate::present_watch::counted_stall(held, self.excused_at.map(|at| at.elapsed()));
+(counted >= STALL_AFTER).then_some(counted)
+'''
+
+[[patch]]
+id = "minimize-stall-api"
+why = "the app says whether the window is in front; the paused drawing is told apart from a stall"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "literal"
+find = """/// Before a frame is built: wait for the render thread to be free, at"""
+replace = """/// Whether the window is in front: focused, not minimized nor hidden
+    /// (the app, each frame). A frame the compositor keeps is only excused
+    /// when it is not (present_watch.rs).
+    // aurora-local-patch: minimize-stall-api
+    pub fn set_in_front(&mut self, in_front: bool) {
+        self.in_front = in_front;
+    }
+
+    /// The drawing is paused because the compositor takes no image (a
+    /// minimized or hidden window): no GPU stall, but nothing is drawn.
+    pub fn presentation_paused(&self) -> bool {
+        self.stalled && self.compositor_holds()
+    }
+
+    /// The render thread is inside `present`, the GPU caught up, the window
+    /// not in front, for long enough (present_watch.rs).
+    fn compositor_holds(&self) -> bool {
+        crate::present_watch::compositor_holds(self.gpu_frames.present.compositor_wait(), self.in_front)
+    }
+
+    /// Before a frame is built: wait for the render thread to be free, at"""
+
+[[patch]]
+id = "minimize-stall-free"
+why = "stop waiting as soon as the compositor is known to keep the frame, and log a pause as a pause, not a stall"
+paths = ["crates/aurora-render/src/main_thread.rs"]
+op = "replace_fn_body"
+fn = "render_thread_free"
+impl = "Renderer"
+expect_sig = 'fn render_thread_free\(&mut self\) -> bool'
+body = '''
+let Host::Thread { owner, .. } = &self.host else {
+    return true;
+};
+// in short steps: a present that waits with the GPU caught up (a hidden
+// window) is known within COMPOSITOR_WAIT, the main loop need not wait the
+// whole STALL_AFTER; its events (the focus leaving) come first, the next
+// frame decides whether the compositor keeps the frame
+let wait = if self.stalled { STALL_POLL } else { STALL_AFTER };
+let deadline = Instant::now() + wait;
+let free = loop {
+    match owner.wait_until_free((Instant::now() + STALL_POLL).min(deadline)) {
+        Ok(true) => break true,
+        Ok(false) => {
+            let waits = crate::present_watch::present_waits(self.gpu_frames.present.compositor_wait());
+            if waits || Instant::now() >= deadline {
+                break false;
+            }
+        }
+        Err(_) => {
+            self.fail();
+            return false;
+        }
+    }
+};
+if free {
+    // (a hold that never reached STALL_AFTER nor a pause logs nothing)
+    if std::mem::take(&mut self.stalled) {
+        if self.stall_logged {
+            log::warn!("the graphics card finished its frame again: drawing resumes");
+        } else if self.paused {
+            log::info!("the window takes images again: drawing resumes");
+        }
+    }
+    self.paused = false;
+    self.stall_logged = false;
+    self.excused_at = None;
+    return true;
+}
+self.stalled = true;
+let held = owner.held_for().unwrap_or(wait);
+if self.compositor_holds() {
+    self.excused_at = Some(Instant::now());
+    if !std::mem::replace(&mut self.paused, true) {
+        log::info!(
+            "the window is not shown, the compositor takes no image ({held:?} in present, the GPU done): drawing paused, the world goes on"
+        );
+    }
+} else if !self.stall_logged {
+    let counted = crate::present_watch::counted_stall(held, self.excused_at.map(|at| at.elapsed()));
+    if counted >= STALL_AFTER {
+        self.stall_logged = true;
+        // (upstream's line, naming the render thread's setup running now)
+        match owner.setup_running() {
+            Some((what, running)) => log::warn!(
+                "the render thread has held a frame for {counted:?}, {running:?} of it in {what}: frames wait, the window keeps answering"
+            ),
+            None => {
+                log::warn!("the graphics card has not finished a frame for {counted:?}: frames wait, the window keeps answering")
+            }
+        }
+    }
+}
+false
+'''
+
+[[patch]]
+id = "minimize-stall-in-front"
+why = "tell the renderer each frame whether the viewer's own window is in front (not a window of the interface outside it)"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """self.scene.textures.set_window_state(focused, minimized);"""
+replace = """self.scene.textures.set_window_state(focused, minimized);
+        // a hidden window's present is the compositor's, not a GPU stall
+        // (aurora-render present_watch.rs); `minimized` is upstream's
+        // effective state, the focus the viewer's own window's (a VR
+        // headset presenting counts as in front): upstream's `focused` is
+        // also on when a window of the interface outside it has the focus
+        // (outside.rs), while this one may be hidden
+        // aurora-local-patch: minimize-stall-in-front
+        let in_front = (self.focused || presenting) && !minimized && !self.occluded;
+        if let Some(g) = &mut self.gfx {
+            g.renderer.set_in_front(in_front);
+        }"""
+
+[[patch]]
+id = "minimize-stall-exit"
+why = "a paused drawing cannot show the exit prompt either: the close button closes, as during a stall"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+fn = "request_exit"
+find = """.is_some_and(|g| g.renderer.stalled_for().is_some() || g.renderer.device_lost())"""
+replace = """// aurora-local-patch: minimize-stall-exit
+            .is_some_and(|g| g.renderer.stalled_for().is_some() || g.renderer.presentation_paused() || g.renderer.device_lost())"""
+
+# ------------------------------------- frame generation's thread, through
+# ------------------------------------- upstream's present gate
+
+[[patch]]
+id = "minimize-stall-gate-paced"
+why = "the gate's windowing side shared with frame generation's pacing thread, with tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/present_gate_paced.rs"]
+source = "files/minimize-stall/paced.rs"
+
+[[patch]]
+id = "minimize-stall-gate-mod"
+why = "declare it as part of the gate"
+paths = ["crates/aurora-render/src/present_gate.rs"]
+op = "literal"
+find = """use std::time::{Duration, Instant};
+
+/// The longest"""
+replace = """use std::time::{Duration, Instant};
+
+// aurora-local-patch: minimize-stall-gate-mod
+#[path = "present_gate_paced.rs"]
+mod paced;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use paced::present_refused;
+pub(crate) use paced::{Paced, gated};
+
+/// The longest"""
+
+[[patch]]
+id = "minimize-stall-gate-field"
+why = "the gate keeps the shared side for the pacing thread"
+paths = ["crates/aurora-render/src/present_gate.rs"]
+op = "literal"
+find = """holding: Option<(Instant, u32)>,
+}"""
+replace = """holding: Option<(Instant, u32)>,
+    /// The same side, as frame generation's pacing thread presents through
+    /// it (paced.rs).
+    // aurora-local-patch: minimize-stall-gate-field
+    paced: Option<Paced>,
+}"""
+
+[[patch]]
+id = "minimize-stall-gate-default"
+why = "no side yet"
+paths = ["crates/aurora-render/src/present_gate.rs"]
+op = "literal"
+find = """holding: None,
+        }"""
+replace = """holding: None,
+            paced: None, // aurora-local-patch: minimize-stall-gate-default
+        }"""
+
+[[patch]]
+id = "minimize-stall-gate-install"
+why = "the installed side is the shared one"
+paths = ["crates/aurora-render/src/present_gate.rs"]
+op = "literal"
+find = """self.side = Some(side);"""
+replace = """// aurora-local-patch: minimize-stall-gate-install
+        let side = Paced::new(side);
+        self.paced = Some(side.clone());
+        self.side = Some(Box::new(side));"""
+
+[[patch]]
+id = "minimize-stall-gate-handover"
+why = "the render thread's first present after the pacing thread waits for that thread's last tag: without it, frame generation stopping on a hidden window leaves that present to the driver's unbounded wait"
+paths = ["crates/aurora-render/src/present_gate.rs"]
+op = "literal"
+find = """let step = at_present(applies, self.armed, ||"""
+replace = """// aurora-local-patch: minimize-stall-gate-handover
+        let carried = self.paced.as_ref().is_some_and(|p| p.carried(applies));
+        let step = at_present(applies, self.armed || carried, ||"""
+
+[[patch]]
+id = "minimize-stall-gate-unshown"
+why = "a window the pacing thread skips is not shown either (the mute when minimised, gaming mode)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """stats.unshown = self.present_gate.holds();"""
+replace = """// aurora-local-patch: minimize-stall-gate-unshown
+        stats.unshown = self.present_gate.holds() || self.present_gate.pacer_skips();"""
+
+[[patch]]
+id = "minimize-stall-gate-alone"
+why = "a frame handed to the pacing thread no longer makes the gate forget (the interface-only frame)"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """fg.present(&self.device, &self.queue, index, None);
+                stats.presented = true;
+                self.present_gate.untracked();"""
+replace = """fg.present(&self.device, &self.queue, index, None);
+                stats.presented = true;
+                self.present_gate.handed_over(); // aurora-local-patch: minimize-stall-gate-alone"""
+
+[[patch]]
+id = "minimize-stall-gate-world"
+why = "goes with minimize-stall-gate-alone: the world frame"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
+            stats.presented = true;
+            self.present_gate.untracked();"""
+replace = """fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
+            stats.presented = true;
+            self.present_gate.handed_over(); // aurora-local-patch: minimize-stall-gate-world"""
+
+[[patch]]
+id = "minimize-stall-gate-renderer"
+why = "frame generation gets the shared side before it makes its pacing thread"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """.and_then(|fg| fg.present_target(&self.device, &self.queue, &self.lost, &self.surface, &self.config, index))
+        {"""
+replace = """// aurora-local-patch: minimize-stall-gate-renderer
+        .and_then(|fg| {
+            fg.set_present_gate(self.present_gate.pacer());
+            fg.present_target(&self.device, &self.queue, &self.lost, &self.surface, &self.config, index)
+        }) {"""
+
+[[patch]]
+id = "minimize-stall-gate-fg-field"
+why = "frame generation keeps the shared side for the next pacing thread"
+paths = ["crates/aurora-render/src/frame_gen.rs"]
+op = "literal"
+find = """presenter: Option<crate::frame_gen_present::Presenter>,"""
+replace = """presenter: Option<crate::frame_gen_present::Presenter>,
+    /// The window's present gate, for the pacing thread.
+    // aurora-local-patch: minimize-stall-gate-fg-field
+    gate: Option<crate::present_gate::Paced>,"""
+
+[[patch]]
+id = "minimize-stall-gate-fg-init"
+why = "none yet (both constructors)"
+paths = ["crates/aurora-render/src/frame_gen.rs"]
+op = "regex"
+expect = 2
+pattern = '^([ \t]*)presenter: None,$'
+replace = '\g<1>presenter: None,\n\g<1>gate: None, // aurora-local-patch: minimize-stall-gate-fg-init'
+
+[[patch]]
+id = "minimize-stall-gate-fg-set"
+why = "the renderer gives it"
+paths = ["crates/aurora-render/src/frame_gen.rs"]
+op = "literal"
+find = """/// With `present`, the texture frame `frame` is drawn into instead of"""
+replace = """/// The window's present gate, taken by the pacing thread made next.
+    // aurora-local-patch: minimize-stall-gate-fg-set
+    pub(crate) fn set_present_gate(&mut self, gate: Option<crate::present_gate::Paced>) {
+        self.gate = gate;
+    }
+
+    /// With `present`, the texture frame `frame` is drawn into instead of"""
+
+[[patch]]
+id = "minimize-stall-gate-fg-new"
+why = "the pacing thread is made with it"
+paths = ["crates/aurora-render/src/frame_gen.rs"]
+op = "literal"
+find = """crate::frame_gen_present::Presenter::new(device, queue, lost, surface.clone(), config)"""
+replace = """crate::frame_gen_present::Presenter::new(device, queue, lost, surface.clone(), config, self.gate.clone()) // aurora-local-patch: minimize-stall-gate-fg-new"""
+
+[[patch]]
+id = "minimize-stall-gate-new-arg"
+why = "the presenter takes the shared side"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """config: &wgpu::SurfaceConfiguration,
+    ) -> Presenter {"""
+replace = """config: &wgpu::SurfaceConfiguration,
+        gate: Option<crate::present_gate::Paced>, // aurora-local-patch: minimize-stall-gate-new-arg
+    ) -> Presenter {"""
+
+[[patch]]
+id = "minimize-stall-gate-pacer-init"
+why = "and hands it to its thread"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """lost: lost.clone(),
+        };"""
+replace = """lost: lost.clone(),
+            gate, // aurora-local-patch: minimize-stall-gate-pacer-init
+        };"""
+
+[[patch]]
+id = "minimize-stall-gate-pacer-field"
+why = "the pacing thread's side of the gate"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """lost: crate::device_lost::DeviceLost,
+}"""
+replace = """lost: crate::device_lost::DeviceLost,
+    /// The window's present gate (present_gate_paced.rs).
+    // aurora-local-patch: minimize-stall-gate-pacer-field
+    gate: Option<crate::present_gate::Paced>,
+}"""
+
+[[patch]]
+id = "minimize-stall-gate-wgpu"
+why = "through wgpu's queue: asked before the swapchain lock and the acquire, tagged before the present"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """fn show(&mut self, generated: bool, slot: usize) -> Option<Arc<DoneAt>> {"""
+replace = """// aurora-local-patch: minimize-stall-gate-wgpu
+    fn show(&mut self, generated: bool, slot: usize) -> Option<Arc<DoneAt>> {
+        let gate = self.gate.clone();
+        crate::present_gate::gated(gate.as_ref(), self.config.present_mode, || self.show_now(generated, slot))
+    }
+
+    /// [`show`](Self::show), the window taking it.
+    fn show_now(&mut self, generated: bool, slot: usize) -> Option<Arc<DoneAt>> {"""
+
+[[patch]]
+id = "minimize-stall-gate-raw-generated"
+why = "on the second queue: asked before the acquire (an image acquired and not presented is lost to the swapchain); not shown, the frame's images go back uncopied"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """generated_copy = raw.show(true, job.slot, &self.lost);"""
+replace = """// aurora-local-patch: minimize-stall-gate-raw-generated
+                generated_copy = crate::present_gate::gated(self.gate.as_ref(), self.config.present_mode, || {
+                    raw.show(true, job.slot, &self.lost)
+                });"""
+
+[[patch]]
+id = "minimize-stall-gate-raw-real"
+why = "goes with minimize-stall-gate-raw-generated: the real frame (the late-copy timing is off in Fifo, the gate's only mode)"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """let copy = raw.show(false, job.slot, &self.lost);"""
+replace = """// aurora-local-patch: minimize-stall-gate-raw-real
+            let copy = crate::present_gate::gated(self.gate.as_ref(), self.config.present_mode, || {
+                raw.show(false, job.slot, &self.lost)
+            });"""
+
+[[patch]]
+id = "minimize-stall-gate-refused"
+why = "on the second queue a present the driver refuses (out of date or any other error) commits nothing: its tag is let go, or the window would be held for ever"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """if presented == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {"""
+replace = """// aurora-local-patch: minimize-stall-gate-refused
+                if presented.is_err() {
+                    crate::present_gate::present_refused();
+                }
+                if presented == Err(vk::Result::ERROR_OUT_OF_DATE_KHR) {"""

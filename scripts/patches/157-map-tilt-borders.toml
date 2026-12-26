@@ -1,0 +1,103 @@
+# Region boundaries on the tilted world map, as curtains of light.
+#
+# Upstream (ui/worldmap/) now draws flat border lines of its own: a faint
+# line along each region (sectors.rs paint_region_borders) and the borders of
+# Agni's sectors (paint_sectors). On the tilted map they would lie as flat
+# ground lines that do not follow the raised land, and they would double the
+# curtains below, so the tilted view skips both sets of lines (the curtains
+# are its region borders); the flat map and the globe keep upstream's. The
+# sectors' names stay in the tilted view: they are placed through the tilted
+# projection's `to_screen`, which includes 156's `lift`, so they sit on the
+# raised land. Added here (files/map-tilt-borders/tilt_borders.rs), in the
+# tilted view only:
+# - A dim glowing line along each region's edge, on the land, and a sheet of
+#   light rising 20 m from it (raised as the land is) that fades out upwards.
+# - Light only: it is added to what is behind and never covers it.
+# - Fading in from 24 to 96 points a region, in the theme's violet.
+#   Strengths and height are named constants in the module.
+# - Only around the regions the map already knows. Nothing is asked of the
+#   grid and nothing is kept. The flat map is unchanged. No switch.
+#
+# Needs 155-map-tilt: it adds to 155's tilted projection (its tilt.rs: the
+# module, a field and the tile painting; the `Projection::Tilt` variant the
+# two skips below test). Needs 156-map-tilt-heights: the curtain stands on
+# 156's raised land and takes its height scale (`lift` and RAISE in its
+# tilt/relief.rs), and the sectors' names sit on the land through the same
+# `lift`. Apply or skip the whole file.
+
+[[patch]]
+id = "map-tilt-borders-module"
+why = "the boundaries and their curtains of light"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_borders.rs"]
+source = "files/map-tilt-borders/tilt_borders.rs"
+
+[[patch]]
+id = "map-tilt-borders-mod"
+why = "a part of the tilted view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = '''/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+replace = '''#[path = "tilt_borders.rs"]
+mod borders; // aurora-local-patch: map-tilt-borders-mod
+
+/// The turn (counter-clockwise as seen) and the tilt (from straight above).'''
+
+[[patch]]
+id = "map-tilt-borders-field"
+why = "the boundaries in view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "bend: f32,"
+replace = '''bend: f32,
+    // aurora-local-patch: map-tilt-borders-field
+    borders: Option<borders::Borders>,'''
+
+[[patch]]
+id = "map-tilt-borders-field-init"
+why = "none until asked"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "eye: rect.height().max(1.0) * EYE,"
+replace = '''eye: rect.height().max(1.0) * EYE,
+            // aurora-local-patch: map-tilt-borders-field-init
+            borders: None,'''
+
+[[patch]]
+id = "map-tilt-borders-paint"
+why = "drawn with their tile, so that nearer land covers them"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+fn = "paint_tile"
+find = "painter.add(egui::Shape::mesh(mesh));"
+replace = '''painter.add(egui::Shape::mesh(mesh));
+        self.paint_borders(painter, x, y, size); // aurora-local-patch: map-tilt-borders-paint'''
+
+[[patch]]
+id = "map-tilt-borders-call"
+why = "found for this frame's view"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "let info = level <= DRAW_SIMINFO_THRESHOLD;"
+replace = '''let info = level <= DRAW_SIMINFO_THRESHOLD;
+        let proj = proj.with_borders(world, p, rect, ppm, opts.world_region_borders); // aurora-local-patch: map-tilt-borders-call'''
+
+[[patch]]
+id = "map-tilt-borders-skip-region"
+why = "upstream's faint region lines are flat; the tilted view has the curtains instead"
+paths = ["crates/aurora-viewer/src/ui/worldmap/sectors.rs"]
+op = "literal"
+fn = "paint_region_borders"
+find = "if alpha <= 0.004 {"
+replace = '''if alpha <= 0.004 || matches!(proj, Projection::Tilt(_)) {
+        // aurora-local-patch: map-tilt-borders-skip-region'''
+
+[[patch]]
+id = "map-tilt-borders-skip-sector"
+why = "likewise the sectors' border lines; their names stay, on the land"
+paths = ["crates/aurora-viewer/src/ui/worldmap/sectors.rs"]
+op = "literal"
+fn = "paint_sectors"
+find = "if alpha > 0.004 {"
+replace = '''if alpha > 0.004 && !matches!(proj, Projection::Tilt(_)) {
+        // aurora-local-patch: map-tilt-borders-skip-sector'''
