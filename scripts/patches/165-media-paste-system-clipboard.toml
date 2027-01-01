@@ -1,0 +1,159 @@
+# Linux: paste text of the system clipboard into a media page (2026-12-24).
+#
+# Why: a media page is drawn off screen and cannot read the system clipboard,
+# so Ctrl+V only gave it what was copied inside the page. Text copied in
+# another program (a password for a login field) could not be pasted.
+#
+# How: on the Paste shortcut the viewer reads the clipboard with the helper of
+# its own text fields (egui_state.clipboard_text) and types the text into the
+# focused field as text events, as typed characters. No script. Whichever was
+# copied last wins: at a page's cut or copy a hash and length of the system
+# text are remembered in memory; while the system text is still that one, or
+# there is none, Paste stays `edit_paste`. Control characters, line ends
+# included, are dropped (a line end can submit a form), and the text is cut at
+# 8192 UTF-16 units. It is never logged or stored. A held Ctrl+V types it once.
+#
+# The logic is in its own module (files/media-paste-system-clipboard/), with
+# its one test; the other steps are hooks and comments. Other systems compile
+# and behave as before.
+#
+# Stands alone: needs no other patch.
+
+[[patch]]
+id = "media-paste-system-clipboard-module"
+why = "what a Paste types, the offered text and the remembered fingerprint"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/media/system_paste.rs"]
+source = "files/media-paste-system-clipboard/system_paste.rs"
+
+[[patch]]
+id = "media-paste-system-clipboard-mod"
+why = "declare the module, on Linux only"
+paths = ["crates/aurora-viewer/src/media/mod.rs"]
+op = "literal"
+find = "mod update;"
+replace = '''// aurora-local-patch: media-paste-system-clipboard-mod
+#[cfg(target_os = "linux")]
+pub mod system_paste;
+mod update;'''
+
+[[patch]]
+id = "media-paste-system-clipboard-edit"
+why = "the system text stands in for edit_paste; a page's cut or copy is noted"
+paths = ["crates/aurora-viewer/src/media/keys.rs"]
+op = "literal"
+fn = "edit"
+find = '''
+    let sent = command_sent(cmd, repeat, page_cuts());
+    if sent {
+        p.edit(cmd);
+    }
+'''
+replace = '''let sent = command_sent(cmd, repeat, page_cuts());
+    // aurora-local-patch: media-paste-system-clipboard-edit
+    #[cfg(target_os = "linux")]
+    if sent && super::system_paste::instead(p, cmd, repeat) {
+        return Some(true);
+    }
+    if sent {
+        p.edit(cmd);
+    }'''
+
+[[patch]]
+id = "media-paste-system-clipboard-type"
+why = "the text goes as `forward` sends typed text"
+paths = ["crates/aurora-viewer/src/media/keys.rs"]
+op = "literal"
+find = "/// UTF-16 code units of a text, one WM_CHAR each."
+replace = '''// aurora-local-patch: media-paste-system-clipboard-type
+/// Type a text into the page's focused field, one event per UTF-16 unit, as
+/// `forward` does for what a key types with no modifier.
+#[cfg(target_os = "linux")]
+pub(super) fn type_text(p: &mut MediaPlugin, text: &str) {
+    let mods = Modifiers::default();
+    let mask = sdl::modifiers(mods);
+    for (ch, unit) in sdl::typed(KeyCode::KeyV, Some(text), mods) {
+        let native = MediaPlugin::native_key_data_sdl(unit, sdl::to_windows(unit), mask, "textinput");
+        p.text_input(&ch, mods, native);
+    }
+}
+
+/// UTF-16 code units of a text, one WM_CHAR each.'''
+
+[[patch]]
+id = "media-paste-system-clipboard-doc"
+why = "upstream's comment says such text does not paste on Linux"
+paths = ["crates/aurora-viewer/src/media/keys.rs"]
+op = "literal"
+find = '''
+/// meant for a frame of another origin. On Linux the page, drawn off
+/// screen, cannot read the system clipboard, so text copied in another
+/// program does not paste there, as in the Legacy Viewer; a page's own cut
+/// or copy still does.
+'''
+replace = '''// aurora-local-patch: media-paste-system-clipboard-doc
+/// meant for a frame of another origin. On Linux the page, drawn off
+/// screen, cannot read the system clipboard: the viewer reads its text and
+/// types it into the focused field instead, unless the page's own cut or
+/// copy is the newer one (system_paste.rs).'''
+
+[[patch]]
+id = "media-paste-system-clipboard-key"
+why = "the clipboard's text is at hand while a page's Cut, Copy or Paste key is handled"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "let letter = crate::media::keys::layout_letter(&ke.logical_key);"
+replace = '''let letter = crate::media::keys::layout_letter(&ke.logical_key);
+                    // aurora-local-patch: media-paste-system-clipboard-key
+                    #[cfg(target_os = "linux")]
+                    let _system_paste = crate::media::system_paste::offer(
+                        pressed && (self.web_has_focus() || (self.media.focus.is_some() && !typing)),
+                        letter,
+                        code,
+                        web_mods,
+                        || self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()),
+                    );'''
+
+[[patch]]
+id = "media-paste-system-clipboard-demo"
+why = "the offline paste scenario goes the same way"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "self.media.on_key(&self.world, None, code, 0, pressed, false, None, mods);"
+replace = '''// aurora-local-patch: media-paste-system-clipboard-demo
+                #[cfg(target_os = "linux")]
+                let _system_paste = crate::media::system_paste::offer(pressed, None, code, mods, || {
+                    self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text())
+                });
+                self.media.on_key(&self.world, None, code, 0, pressed, false, None, mods);'''
+
+[[patch]]
+id = "media-paste-system-clipboard-demo-doc"
+why = "goes with media-paste-system-clipboard-demo"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''
+            // Ctrl+V, so the field reads "aurorapasted" where the page reads
+            // the system clipboard (not on Linux: keys::edit).
+'''
+replace = '''// aurora-local-patch: media-paste-system-clipboard-demo-doc
+            // Ctrl+V, so the field reads "aurorapasted" (on Linux the viewer
+            // types the text: system_paste.rs).'''
+
+[[patch]]
+id = "media-paste-system-clipboard-docs"
+why = "the testing guide says what the two scenarios show on Linux"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = '''
+  or reads "stalestale" where the page can read the X clipboard. With
+  `paste`, the viewer puts "pasted" on the clipboard, as another program
+  would, then presses Ctrl+V: the field reads "aurorapasted" when the
+  page gets the system clipboard (Windows, macOS), "aurora" on Linux,
+  where the page, drawn off screen, cannot read it.
+'''
+replace = '''or reads "stalestale" on Linux, where the viewer types the system
+  clipboard's text. With `paste`, the viewer puts "pasted" on the
+  clipboard, as another program would, then presses Ctrl+V: the field
+  reads "aurorapasted" (on Linux the viewer types the text, since the
+  page, drawn off screen, cannot read the clipboard). <!-- // aurora-local-patch: media-paste-system-clipboard-docs -->'''

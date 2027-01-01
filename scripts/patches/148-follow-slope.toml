@@ -1,0 +1,662 @@
+# Follow the slope: the third-person follow camera tilts with the ground.
+#
+# Down when you descend, up when you climb, on foot and when driving; off by
+# default. The camera swings around the point it looks at so that it keeps its
+# height over the ground under the avatar; the distance is unchanged and the
+# wall and ground rules run afterwards. An Aurora feature (no reference viewer
+# has one), built like mouselook smoothing (119): the logic in its own module
+# (camera/slope_follow.rs, with its tests), small anchored steps elsewhere.
+#
+# Controls: a toolbar button ("Follow the slope") and, in the Camera window,
+# the same switch, Power (0.00 to 2.00) and four switches: Objects count as
+# ground, Use the vehicle's tilt, Smooth over bumps and steps, Pause while I
+# move the camera myself. Saved with the other camera settings. Off, or a
+# power of 0.00, is today's camera bit for bit.
+#
+# The slope is read along the camera's horizontal viewing direction: five
+# ground samples over 4 m, one straight line through them; on a vehicle (a
+# sat-on object that is physical or has moved) also the body's own pitch, the
+# steeper of the two. The seated camera and a seat's own camera already turn
+# with the seat, so they only get what goes beyond that; a script's follow
+# camera stays level and gets all of it.
+#
+# Only the follow camera: never mouselook, flycam, the free camera, a
+# Director track, VR, a fixed capture view, an Alt-camera, or a script camera
+# held in place. Nothing new is sent to the simulator.
+#
+# Demo: AURORA_DEMO_SLOPE_RAMP=1 (docs/TESTING.md). Apply or skip the whole
+# file, not one patch of it.
+
+# ------------------------------------------------------------------ module
+
+[[patch]]
+id = "follow-slope-module"
+why = "the slopes, the easing and the swing, with their tests, and the camera's glue"
+paths = ["crates/aurora-viewer/src/camera/slope_follow.rs"]
+op = "add_file"
+source = "files/follow-slope/slope_follow.rs"
+
+[[patch]]
+id = "follow-slope-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+mod settings;
+pub mod track;
+'''
+replace = '''mod settings;
+pub mod slope_follow; // aurora-local-patch: follow-slope-mod
+pub mod track;'''
+
+[[patch]]
+id = "follow-slope-ground-file"
+why = "the ground the avatar can stand on: no phantom objects, no attachments, not the own vehicle"
+paths = ["crates/aurora-viewer/src/scene/slope_ground.rs"]
+op = "add_file"
+source = "files/follow-slope/slope_ground.rs"
+
+[[patch]]
+id = "follow-slope-ground-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/scene/mod.rs"]
+op = "literal"
+find = '''
+pub mod snow_detail;
+'''
+replace = '''mod slope_ground; // aurora-local-patch: follow-slope-ground-mod
+pub mod snow_detail;'''
+
+# ------------------------------------------------------------------ camera
+
+[[patch]]
+id = "follow-slope-field"
+why = "the camera keeps the swing's state"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+    follow: follow::Simulation,
+'''
+replace = '''follow: follow::Simulation,
+    // aurora-local-patch: follow-slope-field
+    /// Follow the slope: its swing and ground samples (`slope_follow.rs`).
+    slope: slope_follow::State,'''
+
+[[patch]]
+id = "follow-slope-field-default"
+why = "no swing at start"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+            follow: Default::default(),
+'''
+replace = '''follow: Default::default(),
+            slope: Default::default(), // aurora-local-patch: follow-slope-field-default'''
+
+[[patch]]
+id = "follow-slope-third-person"
+why = "swing the offset before the simulator's wall plane is applied to it"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        let offset = self.view_offset(agent, s);
+        let dir = offset.normalize_or_zero();
+'''
+replace = '''// aurora-local-patch: follow-slope-third-person
+        let offset = self.slope_offset(agent, s, f, base, self.view_offset(agent, s));
+        let dir = offset.normalize_or_zero();'''
+
+[[patch]]
+id = "follow-slope-script-camera"
+why = "a script's follow camera on a vehicle tilts too"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+            CameraMode::Follow if self.focus_on_avatar => self.follow.eye,
+'''
+replace = '''// aurora-local-patch: follow-slope-script-camera
+            CameraMode::Follow if self.focus_on_avatar => self.slope_swung(world, s, f, self.follow.eye),'''
+
+[[patch]]
+id = "follow-slope-sit-camera"
+why = "the seat's own camera tilts too"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+                    p
+                }
+                None => self.third_person_camera(agent, s, f),'''
+replace = '''
+// aurora-local-patch: follow-slope-sit-camera
+                    self.slope_swung(world, s, f, p)
+                }
+                None => self.third_person_camera(agent, s, f),'''
+
+[[patch]]
+id = "follow-slope-icon"
+why = "Tabler's trending-up-down, outline (the mountain stands for Land)"
+paths = ["crates/aurora-viewer/assets/icons/tabler/outline/trending-up-down.svg"]
+op = "add_file"
+source = "files/follow-slope/trending-up-down.svg"
+
+[[patch]]
+id = "follow-slope-icon-list"
+why = "embed it"
+paths = ["crates/aurora-viewer/src/ui/icons.rs"]
+op = "literal"
+find = '''
+"tree",
+    "typography",'''
+replace = '''// aurora-local-patch: follow-slope-icon-list
+    "tree",
+    "trending-up-down",
+    "typography",'''
+
+[[patch]]
+id = "follow-slope-saved-position"
+why = "a saved camera position keeps the camera without the swing"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+inverse * (self.position - self.avatar.root - head),'''
+replace = '''// aurora-local-patch: follow-slope-saved-position
+            inverse * (self.without_slope(self.position) - self.avatar.root - head),'''
+
+# ------------------------------------------------------------------ the hand
+
+[[patch]]
+id = "follow-slope-hand-zoom"
+why = "the wheel and the zoom keys pause the swing"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        // the wheel or the keys take over from a drag's gliding zoom
+        self.drag_zoom = None;
+'''
+replace = '''// the wheel or the keys take over from a drag's gliding zoom
+        self.drag_zoom = None;
+        self.slope.hand(); // aurora-local-patch: follow-slope-hand-zoom'''
+
+[[patch]]
+id = "follow-slope-hand-keys"
+why = "the orbit keys pause the swing"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        let over = keys.orbit_up - keys.orbit_down;
+        if over != 0.0 {
+'''
+replace = '''let over = keys.orbit_up - keys.orbit_down;
+        if over != 0.0 {
+            self.slope.hand(); // aurora-local-patch: follow-slope-hand-keys'''
+
+[[patch]]
+id = "follow-slope-hand-drag"
+why = "a camera drag pauses the swing; steering the avatar sideways does not"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        if steering {
+            // the mouse turns the avatar from where the camera looks, a right
+'''
+replace = '''// aurora-local-patch: follow-slope-hand-drag
+        if !steering || (outside_y && dy != 0.0) {
+            self.slope.hand();
+        }
+        if steering {
+            // the mouse turns the avatar from where the camera looks, a right'''
+
+[[patch]]
+id = "follow-slope-hand-orbit"
+why = "the right drag pauses the swing"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+    pub fn orbit_drag(&mut self, dx: f32, dy: f32, sensitivity: f32, agent: &mut AgentState) {
+        let k = DRAG_RATE * sensitivity;
+'''
+replace = '''pub fn orbit_drag(&mut self, dx: f32, dy: f32, sensitivity: f32, agent: &mut AgentState) {
+        let k = DRAG_RATE * sensitivity;
+        self.slope.hand(); // aurora-local-patch: follow-slope-hand-orbit'''
+
+[[patch]]
+id = "follow-slope-hand-keep-orbit"
+why = "the drag that orbits without turning the avatar pauses the swing"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        if !t.outside_x && !t.outside_y {
+            return;
+        }
+        let (dx, dy) = (dx * sensitivity, dy * sensitivity);
+'''
+replace = '''if !t.outside_x && !t.outside_y {
+            return;
+        }
+        self.slope.hand(); // aurora-local-patch: follow-slope-hand-keep-orbit
+        let (dx, dy) = (dx * sensitivity, dy * sensitivity);'''
+
+[[patch]]
+id = "follow-slope-hand-stick-pitch"
+why = "a controller's camera stick is the user's hand too"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        if !self.mouselook() && rate != 0.0 {
+            let angle = -rate * dt.clamp(0.0, 0.2);
+'''
+replace = '''if !self.mouselook() && rate != 0.0 {
+            self.slope.hand(); // aurora-local-patch: follow-slope-hand-stick-pitch
+            let angle = -rate * dt.clamp(0.0, 0.2);'''
+
+[[patch]]
+id = "follow-slope-hand-stick-yaw"
+why = "the same sideways"
+paths = ["crates/aurora-viewer/src/camera/mod.rs"]
+op = "literal"
+find = '''
+        let radians = rate * dt.clamp(0.0, 0.2);
+        if self.focus_on_avatar && self.third_person() {
+'''
+replace = '''let radians = rate * dt.clamp(0.0, 0.2);
+        self.slope.hand(); // aurora-local-patch: follow-slope-hand-stick-yaw
+        if self.focus_on_avatar && self.third_person() {'''
+
+# ------------------------------------------------------------------ settings
+
+[[patch]]
+id = "follow-slope-settings"
+why = "the six saved values, with the other camera settings"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+    pub mouselook_iff_range: f32,
+'''
+replace = '''pub mouselook_iff_range: f32,
+    // aurora-local-patch: follow-slope-settings
+    /// The follow camera tilts with the ground (`slope_follow.rs`).
+    pub slope_follow: bool,
+    /// How much of the slope, 0 to 2.
+    pub slope_follow_power: f32,
+    /// Objects count as ground, not the land alone.
+    pub slope_follow_objects: bool,
+    /// A vehicle's own pitch counts.
+    pub slope_follow_vehicle_tilt: bool,
+    /// Ease into a new slope instead of following at once.
+    pub slope_follow_smooth: bool,
+    /// No swing while the user orbits or zooms.
+    pub slope_follow_pause_by_hand: bool,'''
+
+[[patch]]
+id = "follow-slope-settings-default"
+why = "off; power 1.00 and the four switches on"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+            mouselook_iff_range: 380.0,
+'''
+replace = '''mouselook_iff_range: 380.0,
+            // aurora-local-patch: follow-slope-settings-default
+            slope_follow: false,
+            slope_follow_power: 1.0,
+            slope_follow_objects: true,
+            slope_follow_vehicle_tilt: true,
+            slope_follow_smooth: true,
+            slope_follow_pause_by_hand: true,'''
+
+[[patch]]
+id = "follow-slope-settings-bounds"
+why = "a power from an edited file is finite and within 0 to 2"
+paths = ["crates/aurora-viewer/src/camera/settings.rs"]
+op = "literal"
+find = '''
+        self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
+'''
+replace = '''self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
+        // aurora-local-patch: follow-slope-settings-bounds
+        self.slope_follow_power = super::slope_follow::sanitize_power(self.slope_follow_power);'''
+
+# ------------------------------------------------------------------ the frame
+
+[[patch]]
+id = "follow-slope-step"
+why = "one step a frame, before the camera reads it; the toolbar button's state"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''
+            self.follow_awaited_zoom();
+            let poser_auto_moves
+'''
+replace = '''self.follow_awaited_zoom();
+            // aurora-local-patch: follow-slope-step
+            self.camera
+                .sense_slope(&self.world, &self.scene, &self.settings.camera, world_now(), dt);
+            self.toolbar_ui.slope_follow_active = self.settings.camera.slope_follow;
+            let poser_auto_moves'''
+
+[[patch]]
+id = "follow-slope-app-bar"
+why = "the toolbar button switches the feature"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''
+BarAction::ToggleWaterWalk => self.toggle_water_walk(),
+'''
+replace = '''BarAction::ToggleWaterWalk => self.toggle_water_walk(),
+            // aurora-local-patch: follow-slope-app-bar
+            BarAction::ToggleSlopeFollow => {
+                self.settings.camera.slope_follow = !self.settings.camera.slope_follow;
+                self.settings.save();
+            }'''
+
+[[patch]]
+id = "follow-slope-window-show"
+why = "the Camera window shows the saved choices"
+paths = ["crates/aurora-viewer/src/app/controls.rs"]
+op = "literal"
+find = '''
+        let mut compact = before;
+        let out = self.controls_ui.show(
+'''
+replace = '''// aurora-local-patch: follow-slope-window-show
+        self.controls_ui.slope = crate::camera::slope_follow::Choices::of(&self.settings.camera);
+        let mut compact = before;
+        let out = self.controls_ui.show('''
+
+[[patch]]
+id = "follow-slope-window-apply"
+why = "and saves a change"
+paths = ["crates/aurora-viewer/src/app/controls.rs"]
+op = "literal"
+find = '''
+            ControlAction::ResetOrbit => self.reset_camera_view(),
+'''
+replace = '''// aurora-local-patch: follow-slope-window-apply
+            ControlAction::SlopeFollow(choices) => {
+                choices.apply(&mut self.settings.camera);
+                self.settings.save();
+            }
+            ControlAction::ResetOrbit => self.reset_camera_view(),'''
+
+# ------------------------------------------------------------------ window
+
+[[patch]]
+id = "follow-slope-ui-file"
+why = "the controls, the same in both interface styles"
+paths = ["crates/aurora-viewer/src/ui/slope_follow.rs"]
+op = "add_file"
+source = "files/follow-slope/ui_slope_follow.rs"
+
+[[patch]]
+id = "follow-slope-ui-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/ui/mod.rs"]
+op = "literal"
+find = '''
+pub mod snap;
+'''
+replace = '''pub mod slope_follow; // aurora-local-patch: follow-slope-ui-mod
+pub mod snap;'''
+
+[[patch]]
+id = "follow-slope-window-action"
+why = "the window's change"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+    /// "Position...": the camera position window (`ui::camera_position`).
+    Position,
+'''
+replace = '''/// "Position...": the camera position window (`ui::camera_position`).
+    Position,
+    // aurora-local-patch: follow-slope-window-action
+    /// Follow the slope's choices, one of them changed.
+    SlopeFollow(crate::camera::slope_follow::Choices),'''
+
+[[patch]]
+id = "follow-slope-window-field"
+why = "the window is told the saved choices"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+    compact_seen: Option<Compact>,
+    naming: ShotNaming,
+'''
+replace = '''compact_seen: Option<Compact>,
+    naming: ShotNaming,
+    // aurora-local-patch: follow-slope-window-field
+    /// The saved choices of Follow the slope, set before each frame.
+    pub slope: crate::camera::slope_follow::Choices,'''
+
+[[patch]]
+id = "follow-slope-window-tab"
+why = "under the camera presets"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+        self.shots(ui, p, view, out, &grid);
+'''
+replace = '''self.shots(ui, p, view, out, &grid);
+        super::slope_follow::show(ui, p, self.slope, out); // aurora-local-patch: follow-slope-window-tab'''
+
+[[patch]]
+id = "follow-slope-window-classic"
+why = "the Legacy style's camera window too"
+paths = ["crates/aurora-viewer/src/ui/controls.rs"]
+op = "literal"
+find = '''
+                .show(ctx, p, camera, |ui| classic_camera(ui, p, view, &mut self.naming, &mut out));
+'''
+replace = '''.show(ctx, p, camera, |ui| {
+                    classic_camera(ui, p, view, &mut self.naming, &mut out);
+                    // aurora-local-patch: follow-slope-window-classic
+                    super::slope_follow::show(ui, p, self.slope, &mut out);
+                });'''
+
+# ------------------------------------------------------------------ toolbar
+
+[[patch]]
+id = "follow-slope-bar-action"
+why = "the toolbar button's action"
+paths = ["crates/aurora-viewer/src/ui/bars.rs"]
+op = "literal"
+find = '''
+ToggleWaterWalk,
+    ToggleAoMini,
+'''
+replace = '''ToggleWaterWalk,
+    // aurora-local-patch: follow-slope-bar-action
+    /// The toolbar's Follow the slope button.
+    ToggleSlopeFollow,
+    ToggleAoMini,'''
+
+[[patch]]
+id = "follow-slope-bar-run"
+why = "the command `slope_follow`"
+paths = ["crates/aurora-viewer/src/ui/bars.rs"]
+op = "literal"
+find = '''
+"water_walk" => return BarAction::ToggleWaterWalk,
+'''
+replace = '''"water_walk" => return BarAction::ToggleWaterWalk,
+        "slope_follow" => return BarAction::ToggleSlopeFollow, // aurora-local-patch: follow-slope-bar-run'''
+
+[[patch]]
+id = "follow-slope-bar-active"
+why = "its button lit while on"
+paths = ["crates/aurora-viewer/src/ui/bars.rs"]
+op = "literal"
+find = '''
+} else if b.command == "water_walk" {
+'''
+replace = '''} else if b.command == "slope_follow" {
+            toolbar.slope_follow_active // aurora-local-patch: follow-slope-bar-active
+        } else if b.command == "water_walk" {'''
+
+[[patch]]
+id = "follow-slope-toolbar-state"
+why = "what lights the button"
+paths = ["crates/aurora-viewer/src/ui/toolbar.rs"]
+op = "literal"
+find = '''
+    pub water_walk_active: bool,
+'''
+replace = '''pub water_walk_active: bool,
+    /// Follow the slope is on. // aurora-local-patch: follow-slope-toolbar-state
+    pub slope_follow_active: bool,'''
+
+[[patch]]
+id = "follow-slope-toolbar-catalogue"
+why = "the command in the Toolbar buttons window"
+paths = ["crates/aurora-viewer/src/ui/toolbar/catalogue.rs"]
+op = "literal"
+find = '''
+"mouselook", "Command_View_Icon", "common-mouselook-m", true;
+'''
+replace = '''"mouselook", "Command_View_Icon", "common-mouselook-m", true;
+    // aurora-local-patch: follow-slope-toolbar-catalogue
+    "slope_follow", "trending-up-down", "slope-follow-title", true;'''
+
+[[patch]]
+id = "follow-slope-toolbar-category"
+why = "filed beside Mouselook"
+paths = ["crates/aurora-viewer/src/ui/toolbar/catalogue_view.rs"]
+op = "literal"
+fn = "category"
+find = '''
+| "mouselook"
+'''
+replace = '''| "mouselook"
+        | "slope_follow" // aurora-local-patch: follow-slope-toolbar-category'''
+
+[[patch]]
+id = "follow-slope-toolbar-default"
+why = "on the skin's default toolbar, after Mouselook"
+paths = ["crates/aurora-viewer/src/ui/skin.rs"]
+op = "literal"
+find = '''
+tb("Command_View_Icon", "mouselook", aurora_i18n::tr!("common-mouselook-m")),
+'''
+replace = '''tb("Command_View_Icon", "mouselook", aurora_i18n::tr!("common-mouselook-m")),
+                // aurora-local-patch: follow-slope-toolbar-default
+                tb("trending-up-down", "slope_follow", aurora_i18n::tr!("slope-follow-title")),'''
+
+[[patch]]
+id = "follow-slope-toolbar-test"
+why = "the catalogue test counts one command more (slope_follow), after any other patch's own ' + 1'"
+paths = ["crates/aurora-viewer/src/ui/toolbar/tests.rs"]
+op = "regex"
+pattern = '''assert_eq!\((all|COMMANDS)\.len\(\), (\d+(?: \+ 1)*)\);'''
+replace = '''assert_eq!(\1.len(), \2 + 1); // aurora-local-patch: follow-slope-toolbar-test (one more: slope_follow)'''
+expect = 2
+
+# ------------------------------------------------------------------ text
+
+[[patch]]
+id = "follow-slope-text-en"
+why = "the button and the window (en)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^controls-reset-rear-view = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: follow-slope-text-en
+slope-follow-title = Follow the slope
+slope-follow-tip = The camera tilts with the ground: down when you descend, up when you climb
+slope-follow-power = Power
+slope-follow-objects = Objects count as ground
+slope-follow-vehicle = Use the vehicle's tilt
+slope-follow-smooth = Smooth over bumps and steps
+slope-follow-pause = Pause while I move the camera myself'''
+
+[[patch]]
+id = "follow-slope-text-fr"
+why = "the button and the window (fr)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^controls-reset-rear-view = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: follow-slope-text-fr
+slope-follow-title = Suivre la pente
+slope-follow-tip = La caméra s'incline avec le sol : vers le bas en descente, vers le haut en montée
+slope-follow-power = Intensité
+slope-follow-objects = Les objets comptent comme sol
+slope-follow-vehicle = Utiliser l'inclinaison du véhicule
+slope-follow-smooth = Lisser les bosses et les marches
+slope-follow-pause = Pause quand je déplace la caméra moi-même'''
+
+[[patch]]
+id = "follow-slope-text-ja"
+why = "the button and the window (ja)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^controls-reset-rear-view = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: follow-slope-text-ja
+slope-follow-title = 坂に合わせる
+slope-follow-tip = 地面に合わせてカメラを傾けます。下りでは下を、上りでは上を向きます
+slope-follow-power = 強さ
+slope-follow-objects = オブジェクトも地面とみなす
+slope-follow-vehicle = 乗り物の傾きを使う
+slope-follow-smooth = 段差や凹凸をなめらかにする
+slope-follow-pause = 自分でカメラを動かす間は一時停止'''
+
+# ------------------------------------------------------------------ demo
+
+[[patch]]
+id = "follow-slope-demo-file"
+why = "AURORA_DEMO_SLOPE_RAMP=1: a ramp of objects to walk up and down"
+paths = ["crates/aurora-viewer/src/demo_slope_ramp.rs"]
+op = "add_file"
+source = "files/follow-slope/demo_slope_ramp.rs"
+
+[[patch]]
+id = "follow-slope-demo-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/demo.rs"]
+op = "literal"
+find = '''
+pub mod slideshow;
+'''
+replace = '''pub mod slideshow;
+// aurora-local-patch: follow-slope-demo-mod
+/// AURORA_DEMO_SLOPE_RAMP: a ramp of objects to walk up and down.
+#[path = "demo_slope_ramp.rs"]
+pub mod slope_ramp;'''
+
+[[patch]]
+id = "follow-slope-demo-floor"
+why = "the offline avatar walks on the ramp"
+paths = ["crates/aurora-viewer/src/demo.rs"]
+op = "literal"
+find = '''
+    if let Some(floor) = neon_room::floor_under(x, y) {
+        return floor;
+    }
+'''
+replace = '''if let Some(floor) = neon_room::floor_under(x, y) {
+        return floor;
+    }
+    // aurora-local-patch: follow-slope-demo-floor
+    if let Some(floor) = slope_ramp::floor_under(x, y) {
+        return floor.max(base_floor(x, y));
+    }'''
+
+[[patch]]
+id = "follow-slope-demo-tick"
+why = "the ramp appears with the demo's other scenes"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''
+crate::demo::snow_drifts::tick(&mut self.world, self.frame_count);
+'''
+replace = '''crate::demo::snow_drifts::tick(&mut self.world, self.frame_count);
+            crate::demo::slope_ramp::tick(&mut self.world, self.frame_count); // aurora-local-patch: follow-slope-demo-tick'''
+
+[[patch]]
+id = "follow-slope-demo-docs"
+why = "the variable, in the demo table"
+paths = ["docs/TESTING.md"]
+op = "regex"
+pattern = '^\| `AURORA_DEMO_STEEP_HILL=1` \|[^\n]*$'
+replace = '''\g<0>
+| `AURORA_DEMO_SLOPE_RAMP=1` | A 15° ramp of objects south of the arrival, for "Follow the slope" | <!-- // aurora-local-patch: follow-slope-demo-docs -->'''

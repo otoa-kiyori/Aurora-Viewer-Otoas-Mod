@@ -1,0 +1,187 @@
+# Spam sources: who and where a blocked flood came from (2026-12-26).
+#
+# Why: the anti-spam notice says only the kind and, often, a bare id.
+#
+# What: under the notice, a line per source (five at most): resident, object
+# or attachment and who wears it on which point; the object's name; this
+# region with the distance and a place link, or the region's link, or "place
+# unknown"; the owner (resident or group); the creator. Names are the chat's
+# own agent and group links. The line is completed in place.
+#
+# How: each judged message leaves a hint (ids, name, region, position; never
+# its text or an asset id); a new block keeps it with the object list's view.
+# An object's name and owner are asked once per source with the existing
+# RequestObjectPropertiesFamily (NetCommand::RequestObjectProperties, as a
+# hover), and for one in the object list its full properties are read for the
+# creator by BuildTool::prim_properties_query (ObjectSelect then
+# ObjectDeselect, the Area Search's way; a selected object is left alone, and
+# the user's selection is never touched). Both kinds share 2 a second and 32
+# waiting; 256 sources remembered; no request for an object with neither a
+# listed entry nor a region of its own, and none for an avatar.
+# RLVa @shownames and @showloc hide names and places. The notice itself is
+# unchanged until the next frame. Aurora's own design: no reference viewer.
+#
+# Stands alone: needs no other patch.
+
+[[patch]]
+id = "spam-source-file"
+why = "the sources: hints, records, lookups and the notice's lines"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/world/anti_spam/source.rs"]
+source = "files/spam-source/source.rs"
+
+[[patch]]
+id = "spam-source-mod"
+why = "a child of the anti-spam, for its notice"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''use super::World;'''
+replace = '''use super::World;
+// aurora-local-patch: spam-source-mod
+mod source;'''
+
+[[patch]]
+id = "spam-source-field"
+why = "kept beside the blocks"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''burst: Option<Burst>,
+}'''
+replace = '''burst: Option<Burst>,
+    // aurora-local-patch: spam-source-field
+    sources: source::Sources,
+}'''
+
+[[patch]]
+id = "spam-source-event"
+why = "what a prompt or a sound says of its source"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''use aurora_net::NetEvent;'''
+replace = '''use aurora_net::NetEvent;
+        // aurora-local-patch: spam-source-event
+        if self.anti_spam.settings.enabled {
+            self.spam_hint_event(event);
+        }'''
+
+[[patch]]
+id = "spam-source-chat"
+why = "and a chat message"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''pub(super) fn anti_spam_chat(&mut self, chat: &ChatMessage) -> bool {'''
+replace = '''pub(super) fn anti_spam_chat(&mut self, chat: &ChatMessage) -> bool {
+        // aurora-local-patch: spam-source-chat
+        if self.anti_spam.settings.enabled {
+            self.spam_hint_chat(chat);
+        }'''
+
+[[patch]]
+id = "spam-source-im"
+why = "and an instant message"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''pub(super) fn anti_spam_im(&mut self, im: &InstantMessage) -> bool {'''
+replace = '''pub(super) fn anti_spam_im(&mut self, im: &InstantMessage) -> bool {
+        // aurora-local-patch: spam-source-im
+        if self.anti_spam.settings.enabled {
+            self.spam_hint_im(im);
+        }'''
+
+[[patch]]
+id = "spam-source-blocked"
+why = "a new block keeps its source"
+paths = ["crates/aurora-viewer/src/world/anti_spam.rs"]
+op = "literal"
+find = '''self.anti_spam_notice(queue, source, newlines, Instant::now());'''
+replace = '''self.anti_spam_notice(queue, source, newlines, Instant::now());
+                // aurora-local-patch: spam-source-blocked
+                self.spam_source_blocked(source);'''
+
+[[patch]]
+id = "spam-source-app"
+why = "the frame's hand: it knows what is selected"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/app/spam_source.rs"]
+source = "files/spam-source/app.rs"
+
+[[patch]]
+id = "spam-source-app-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''mod spinning_cat;'''
+replace = '''// aurora-local-patch: spam-source-app-mod
+mod spam_source;
+mod spinning_cat;'''
+
+[[patch]]
+id = "spam-source-pump"
+why = "the lookups and the notice's completion, once a frame"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''for cmd in self.world.pump_inventory_background() {'''
+replace = '''// aurora-local-patch: spam-source-pump
+            self.spam_source_frame();
+            for cmd in self.world.pump_inventory_background() {'''
+
+[[patch]]
+id = "spam-source-replies"
+why = "the answers"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '''self.report_abuse_properties(&props);'''
+replace = '''self.report_abuse_properties(&props);
+                // aurora-local-patch: spam-source-replies
+                self.world.spam_source_properties(&props);'''
+
+[[patch]]
+id = "spam-source-en"
+why = "English"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '''^anti-spam-blocked = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: spam-source-en
+anti-spam-source-resident = Resident { $resident }
+anti-spam-source-object = Object
+anti-spam-source-unknown = Unknown source
+anti-spam-source-attachment = Attachment worn by { $wearer } ({ $point })
+anti-spam-source-nowhere = place unknown
+anti-spam-source-here = this region, { $distance } m: { $place }
+anti-spam-source-owner = owner { $owner }
+anti-spam-source-creator = creator { $creator }'''
+
+[[patch]]
+id = "spam-source-fr"
+why = "French"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '''^anti-spam-blocked = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: spam-source-fr
+anti-spam-source-resident = Résident { $resident }
+anti-spam-source-object = Objet
+anti-spam-source-unknown = Source inconnue
+anti-spam-source-attachment = Accessoire porté par { $wearer } ({ $point })
+anti-spam-source-nowhere = lieu inconnu
+anti-spam-source-here = cette région, { $distance } m : { $place }
+anti-spam-source-owner = propriétaire { $owner }
+anti-spam-source-creator = créateur { $creator }'''
+
+[[patch]]
+id = "spam-source-ja"
+why = "Japanese"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '''^anti-spam-blocked = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: spam-source-ja
+anti-spam-source-resident = 住人 { $resident }
+anti-spam-source-object = オブジェクト
+anti-spam-source-unknown = 不明な発信元
+anti-spam-source-attachment = { $wearer } が装着中の装着物（{ $point }）
+anti-spam-source-nowhere = 場所不明
+anti-spam-source-here = このリージョン、{ $distance } m：{ $place }
+anti-spam-source-owner = 所有者 { $owner }
+anti-spam-source-creator = クリエイター { $creator }'''

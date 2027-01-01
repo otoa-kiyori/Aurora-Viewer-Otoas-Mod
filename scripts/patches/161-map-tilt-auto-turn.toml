@@ -1,0 +1,177 @@
+# Auto Turn on the tilted world map.
+#
+# A button beside the cube (shown while the map is tilted) makes the map's turn
+# follow the camera's facing direction, as the mini-map's "Camera up" option
+# does, eased with a time constant of 0.3 s (files/map-tilt-auto-turn/
+# tilt_auto.rs). Saved (`world_auto_turn`), off by default. Turning the map by
+# hand (the right button's sideways drag, the turn buttons) switches it off;
+# tilting and zooming keep it on. The flat map and the globe are unchanged.
+# AURORA_DEMO_MAP=tilt,autoturn shows it for one launch, the option untouched.
+#
+# Needs 155-map-tilt: its tilt module, buttons and fields. Apply or skip the
+# whole file.
+
+[[patch]]
+id = "map-tilt-auto-turn-module"
+why = "the easing and the per-frame step"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt_auto.rs"]
+source = "files/map-tilt-auto-turn/tilt_auto.rs"
+
+[[patch]]
+id = "map-tilt-auto-turn-mod"
+why = "declare the module under the tilt's"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "const CUTS: usize = 16;"
+replace = '''const CUTS: usize = 16;
+
+#[path = "tilt_auto.rs"]
+mod auto; // aurora-local-patch: map-tilt-auto-turn-mod'''
+
+[[patch]]
+id = "map-tilt-auto-turn-setting"
+why = "the option, saved"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "pub world_buildings: bool,"
+replace = '''pub world_buildings: bool,
+    /// The tilted map's turn follows the camera's direction.
+    // aurora-local-patch: map-tilt-auto-turn-setting
+    pub world_auto_turn: bool,'''
+
+[[patch]]
+id = "map-tilt-auto-turn-setting-default"
+why = "off unless switched on"
+paths = ["crates/aurora-viewer/src/settings.rs"]
+op = "literal"
+find = "world_buildings: true,"
+replace = '''world_buildings: true,
+            // aurora-local-patch: map-tilt-auto-turn-setting-default
+            world_auto_turn: false,'''
+
+[[patch]]
+id = "map-tilt-auto-turn-field"
+why = "the option as the buttons see it, what they ask for, and the demo"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "tilt_leaves_globe: bool,"
+replace = '''tilt_leaves_globe: bool,
+    /// Auto Turn as the buttons show it, what they asked for (`Some(on)`),
+    /// and AURORA_DEMO_MAP=tilt,autoturn.
+    // aurora-local-patch: map-tilt-auto-turn-field
+    auto_turn_on: bool,
+    auto_turn_ask: Option<bool>,
+    demo_auto_turn: bool,'''
+
+[[patch]]
+id = "map-tilt-auto-turn-field-init"
+why = "off at first"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "tilt_leaves_globe: false,"
+replace = '''tilt_leaves_globe: false,
+            // aurora-local-patch: map-tilt-auto-turn-field-init
+            auto_turn_on: false,
+            auto_turn_ask: None,
+            demo_auto_turn: false,'''
+
+[[patch]]
+id = "map-tilt-auto-turn-step"
+why = "the turn follows the camera before the map is drawn"
+paths = ["crates/aurora-viewer/src/ui/worldmap/mod.rs"]
+op = "literal"
+find = "let proj = match &mut self.globe {"
+replace = '''// aurora-local-patch: map-tilt-auto-turn-step
+        self.auto_turn_step(ui.ctx(), opts, cam, dt);
+        let proj = match &mut self.globe {'''
+
+[[patch]]
+id = "map-tilt-auto-turn-button"
+why = "the switch, beside the cube; a hand turn by the buttons switches it off"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "for (icon, yaw, pitch, tip) in ["
+replace = '''// aurora-local-patch: map-tilt-auto-turn-button
+        let auto = self.auto_turn_on;
+        let auto_kind = if auto { ActionKind::Primary } else { ActionKind::Flat };
+        if widgets::action_button(ui, p, "camera-filled", "", auto_kind, size)
+            .on_hover_text(aurora_i18n::tr!("ui-worldmap-auto-turn"))
+            .clicked()
+        {
+            self.auto_turn_ask = Some(!auto);
+        }
+        for (icon, yaw, pitch, tip) in ['''
+
+[[patch]]
+id = "map-tilt-auto-turn-by-button"
+why = "turning by hand switches Auto Turn off, tilting does not"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "self.tilt = self.tilt.turned(yaw, pitch);"
+replace = '''// aurora-local-patch: map-tilt-auto-turn-by-button
+                if yaw != 0.0 {
+                    self.auto_turn_ask = Some(false);
+                }
+                self.tilt = self.tilt.turned(yaw, pitch);'''
+
+[[patch]]
+id = "map-tilt-auto-turn-by-drag"
+why = "a sideways right-button drag turns by hand"
+paths = ["crates/aurora-viewer/src/ui/worldmap/tilt.rs"]
+op = "literal"
+find = "self.tilt = self.tilt.turned(d.x * DRAG, -d.y * DRAG);"
+replace = '''// aurora-local-patch: map-tilt-auto-turn-by-drag
+        if d.x != 0.0 {
+            self.auto_turn_ask = Some(false);
+        }
+        self.tilt = self.tilt.turned(d.x * DRAG, -d.y * DRAG);'''
+
+[[patch]]
+id = "map-tilt-auto-turn-demo"
+why = "AURORA_DEMO_MAP=tilt,autoturn"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = '} else if word == "friend" {'
+replace = '''} else if word == "autoturn" {
+                        // aurora-local-patch: map-tilt-auto-turn-demo
+                        self.worldmap_ui.demo_auto_turn();
+                    } else if word == "friend" {'''
+
+[[patch]]
+id = "map-tilt-auto-turn-docs"
+why = "the demo word"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = "the map turned and tilted) <!-- // aurora-local-patch: map-tilt-docs -->,"
+replace = '''the map turned and tilted) <!-- // aurora-local-patch: map-tilt-docs -->, `autoturn` (after `tilt`: Auto Turn on for this launch, the saved option untouched) <!-- // aurora-local-patch: map-tilt-auto-turn-docs -->,'''
+
+[[patch]]
+id = "map-tilt-auto-turn-text-en"
+why = "the button's tip (en)"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-auto-turn-text-en
+ui-worldmap-auto-turn = Auto Turn: the 3D map turns with the camera'''
+
+[[patch]]
+id = "map-tilt-auto-turn-text-fr"
+why = "the button's tip (fr)"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-auto-turn-text-fr
+ui-worldmap-auto-turn = Rotation auto : la carte 3D tourne avec la caméra'''
+
+[[patch]]
+id = "map-tilt-auto-turn-text-ja"
+why = "the button's tip (ja)"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '^ui-worldmap-tilt-less = [^\n]*$'
+replace = '''\g<0>
+# // aurora-local-patch: map-tilt-auto-turn-text-ja
+ui-worldmap-auto-turn = 自動回転：3D地図がカメラの向きに合わせて回ります'''

@@ -1,0 +1,174 @@
+# The console gets the warnings and the errors, the log file every line, and
+# a line of the log tells the viewer's memory once a minute (2026-12-31).
+#
+# Why: started from the desktop menu, the viewer's stderr is collected by the
+# session into the user journal. `logging::init` put every line on two sinks,
+# the log file and stderr (`Console`; the viewer has no journald sink of its
+# own), so each one was kept twice: about 22,700 lines in two hours, a
+# rate-limited journal that drops other programs' lines. And a viewer ended
+# for want of memory left nothing in its log that tells a large scene from a
+# leak.
+#
+# Console: `Console::put` runs on the log's writer thread; it now keeps the
+# records from WARN up, with their continuation lines, and the "N log lines
+# dropped" marks (`attention`). It gets every line as before with
+# AURORA_CONSOLE_LOG=all, and when the log file could not be created or
+# refused a write. A panic is one ERROR record, backtrace included, so it
+# goes through. Nothing else changes: the files, the crash session's copy and
+# the Dev Toolbox get what they got. No setting, no row in Preferences.
+#
+# Memory: `memory:` at INFO, once a minute, Linux only (app/memory_line.rs),
+# from the pass that notes the crash report's state every two seconds
+# (app/crash_state.rs). /proc/self/status is read with upstream's own parser
+# (sys_probe.rs proc_text::parse_status, which has its test); the rest are
+# counters that report, the resource monitor and the `streaming:` line
+# already read. Example:
+#   memory: resident_mb=7421 peak_mb=11212 anon_mb=6902 file_mb=519
+#   swap_mb=310 | video_mb=5120 allocated_mb=4800 | textures=4120
+#   texture_mb=2310 pages_mb=2900 geometry_mb=1024 geometry_used_mb=812 |
+#   mesh_files=5210 mesh_files_mb=1480 unused_mb=498 | objects=9120
+#   avatars=41 regions=4
+# (one line in the log). unused_mb is the list of meshes nothing uses
+# (scene/meshes/idle.rs). The compressed textures held in memory are counted
+# nowhere, so they are not in it: they are part of anon_mb.
+#
+# Test: one, of the console's choice (log-file-only-test).
+#
+# Needs no other patch, and no patch needs this one. Apply or skip the whole
+# file.
+
+[[patch]]
+id = "log-file-only-sink"
+why = "the console's sink writes the warnings and the errors alone"
+paths = ["crates/aurora-viewer/src/logging.rs"]
+op = "literal"
+find = """struct Console;
+
+impl LogSink for Console {
+    fn put(&mut self, bytes: &[u8]) {
+        let mut stderr"""
+replace = """// aurora-local-patch: log-file-only-sink
+/// Started from a desktop menu, the viewer's stderr goes to the session's
+/// system log: it gets the warnings and the errors ([`attention`]), the log
+/// file every line. Still every line with `AURORA_CONSOLE_LOG=all`, and
+/// whenever no file holds them all: it could not be created, or refused a
+/// write.
+struct Console {
+    all: bool,
+}
+
+/// `AURORA_CONSOLE_LOG=all`: every line on the console.
+fn console_gets_all() -> bool {
+    std::env::var("AURORA_CONSOLE_LOG").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+}
+
+/// The records of `text` (whole ones, as the writer gathers them) from
+/// warnings up, with the lines that continue them (a panic's backtrace),
+/// and the marks of lines dropped ([`dropped_line`]). What no header
+/// introduces is kept.
+fn attention(text: &str) -> String {
+    let mut out = String::new();
+    let mut kept = true;
+    for line in text.split_inclusive('\\n') {
+        if line.starts_with("[log] ") {
+            kept = true;
+        } else if let Some((_, level, _)) = parse_record(line) {
+            kept = level <= log::Level::Warn;
+        }
+        if kept {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+impl LogSink for Console {
+    fn put(&mut self, bytes: &[u8]) {
+        let kept;
+        // (a log file that refused a write no longer holds every line)
+        let bytes = if self.all || OWN_FAILED.load(Ordering::Relaxed) {
+            bytes
+        } else {
+            kept = attention(&String::from_utf8_lossy(bytes));
+            kept.as_bytes()
+        };
+        if bytes.is_empty() {
+            return;
+        }
+        let mut stderr"""
+
+[[patch]]
+id = "log-file-only-init"
+why = "every line on the console when asked, or when no log file could be created"
+paths = ["crates/aurora-viewer/src/logging.rs"]
+op = "literal"
+fn = "init"
+find = """    let mut sinks: Vec<Box<dyn LogSink>> = vec![Box::new(Console)];
+    let own = std::fs::File::create(&path).ok();"""
+replace = """let own = std::fs::File::create(&path).ok();
+    // aurora-local-patch: log-file-only-init
+    let mut sinks: Vec<Box<dyn LogSink>> = vec![Box::new(Console {
+        all: own.is_none() || console_gets_all(),
+    })];"""
+
+[[patch]]
+id = "log-file-only-test"
+why = "the console's choice: a panic whole, a warning, the mark of dropped lines, no INFO"
+paths = ["crates/aurora-viewer/src/logging.rs"]
+op = "literal"
+find = """    #[test]
+    fn captured_lines_lose_their_header() {"""
+replace = """// aurora-local-patch: log-file-only-test
+    #[test]
+    fn the_console_gets_warnings_errors_and_whole_panics() {
+        let panic = "[2026-12-31T12:00:00.000Z ERROR aurora_viewer::logging] panic: at a.rs:1\\n    boom\\n       0: main\\n";
+        let warning = "[2026-12-31T12:00:00.000Z WARN  aurora_viewer::media] slow\\n";
+        let info = "[2026-12-31T12:00:00.000Z INFO  aurora_viewer::scene] streaming\\n    more of it\\n";
+        let dropped = super::dropped_line(3);
+        let text = [info, panic, info, warning, info, dropped.as_str(), info].concat();
+        assert_eq!(super::attention(&text), [panic, warning, dropped.as_str()].concat());
+        assert_eq!(super::attention(info), "");
+    }
+
+    #[test]
+    fn captured_lines_lose_their_header() {"""
+
+[[patch]]
+id = "log-file-only-memory"
+why = "the `memory:` line"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/app/memory_line.rs"]
+source = "files/log-file-only/memory_line.rs"
+
+[[patch]]
+id = "log-file-only-memory-mod"
+why = "its module (it reads /proc)"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = """mod gaming_mode;
+mod movelock;"""
+replace = """mod gaming_mode;
+#[cfg(target_os = "linux")]
+mod memory_line; // aurora-local-patch: log-file-only-memory-mod
+mod movelock;"""
+
+[[patch]]
+id = "log-file-only-memory-tick"
+why = "once a minute, from the pass that notes the crash report's state every two seconds; not after a lost graphics card"
+paths = ["crates/aurora-viewer/src/app/crash_state.rs"]
+op = "literal"
+fn = "crash_state"
+find = """            self.scene.meshes.count_held();"""
+replace = """self.scene.meshes.count_held();
+            // aurora-local-patch: log-file-only-memory-tick
+            #[cfg(target_os = "linux")]
+            self.memory_line(renderer, now);"""
+
+[[patch]]
+id = "log-file-only-docs"
+why = "the launch variable, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """| `AURORA_LOG_NAME=<name>` | Name of the log file |"""
+replace = """| `AURORA_LOG_NAME=<name>` | Name of the log file |
+| `AURORA_CONSOLE_LOG=all` | The console gets every line of the log, not the warnings and errors alone <!-- // aurora-local-patch: log-file-only-docs --> |"""

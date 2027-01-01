@@ -1,0 +1,69 @@
+# The AO's sit wins over its cover: the cover is loaded first.
+#
+# With a sit override, the AO plays ANIM_AGENT_SIT_GENERIC under its own sit,
+# as a base pose that covers the sit's cycle points. AOEngine::override
+# (indra/newview/aoengine.cpp:1080-1084) starts that cover before it returns
+# the override, and LLVOAvatar::startMotion (indra/newview/llvoavatar.cpp:
+# 7254-7266) then starts the AO's sit. LLJointStateBlender::addJointState
+# (indra/llcharacter/llpose.cpp) keeps the newest first among joint states of
+# a priority: the AO sit wins those joints.
+#
+# Upstream puts the cover before the AO's sit in the AO's list since its #6355
+# (drawn, then sent, before the sit); this patch did the same until then.
+#
+# What is left here: the cover was not preloaded, and loaded at the sit, after
+# the AO's sit, which the AO prefetches with its set: Controller::sync then put
+# the cover in as the newer motion, whatever the order of the list, and where
+# its priority equals the AO sit's the default sit pose showed while the AO's
+# sit played. A set with Sitting animations now prefetches the cover, first of
+# its queue, so it is in place before any sit.
+#
+# Not here: the Legacy Viewer's 1 s Smart sit window (AOSitCancelTimer), and
+# the Sitting `allowed` rule (patch 93's).
+#
+# Test: files/ao-sit-cover-order/ (the prefetch). Retire this whole file once
+# upstream prefetches the cover. Apply or skip the whole file.
+
+[[patch]]
+id = "ao-sit-cover-order-prefetch"
+why = "a set with Sitting animations prefetches the sit's cover first, so it loads before any sit and stays the older motion"
+paths = ["crates/aurora-viewer/src/ao/**/*.rs"]
+op = "literal"
+fn = "prefetch"
+find = """.filter(|id| !id.is_nil() && seen.insert(*id)),
+                        );
+                    }
+                }"""
+replace = """.filter(|id| !id.is_nil() && seen.insert(*id)),
+                        );
+                    }
+                }
+                // aurora-local-patch: ao-sit-cover-order-prefetch
+                // The sit's cover is loaded with the set, before a sit: loaded
+                // at the sit, after the AO's sit, it was the newer motion.
+                if set
+                    .animation_config(State::Sitting)
+                    .is_some_and(|c| !c.steps.is_empty() || !c.tracks.is_empty())
+                    && seen.insert(SIT_GENERIC)
+                {
+                    self.preload.push_front(SIT_GENERIC);
+                }"""
+
+[[patch]]
+id = "ao-sit-cover-order-tests-mod"
+why = "declare the prefetch's test beside the other test modules"
+paths = ["crates/aurora-viewer/src/ao/mod.rs"]
+op = "literal"
+find = """#[cfg(test)]
+mod swimming_tests;"""
+replace = """#[cfg(test)]
+mod sit_cover_tests; // aurora-local-patch: ao-sit-cover-order-tests-mod
+#[cfg(test)]
+mod swimming_tests;"""
+
+[[patch]]
+id = "ao-sit-cover-order-tests"
+why = "the prefetch's test"
+paths = ["crates/aurora-viewer/src/ao/sit_cover_tests.rs"]
+op = "add_file"
+source = "files/ao-sit-cover-order/sit_cover_tests.rs"

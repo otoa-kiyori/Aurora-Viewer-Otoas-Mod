@@ -1,0 +1,219 @@
+# Snow depth: how deep the piled snow lies (2026-12-26).
+#
+# Why: the Aurora Weather window could fill with deep snow, clean it up and
+# set how far it is drawn, but not how deep it piles.
+#
+# What: a slider under Deep snow's reach, 25 % to 300 %, 100 % by default
+# (WeatherSettings::snow_deep_depth, a factor; 1 is the look without this
+# patch). It applies as it is dragged. This computer's choice, kept by the
+# presets like Deep snow and its reach. Local drawing only: nothing is sent.
+#
+# How: the factor less 1 rides in the frame uniform's spare
+# snow_trail_base.z (0: unchanged), and env.wgsl reads Deep snow's top
+# through `snow_deep_top()` wherever it read SNOW_DEEP_TOP: the surface, the
+# footprints' pressing under a lying body, and the wet pass's test of what is
+# deep snow. The prints are kept as shares of the snow, so they deepen with it.
+# No struct layout changes. Aurora's own design: no reference viewer followed.
+#
+# Stands alone: needs no other patch. With patch 149 the surface's height is
+# in its `snow_deep_height`, without it inline: one pattern finds both.
+
+# ------------------------------------------------------------------- shader
+
+[[patch]]
+id = "snow-depth-top"
+why = "deep snow's top, as deep as the window sets it"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''const SNOW_DEEP_TOP: f32 = 0.25;'''
+replace = '''const SNOW_DEEP_TOP: f32 = 0.25;
+
+// aurora-local-patch: snow-depth-top
+// The same, as deep as the Aurora Weather window sets it (snow_trail_base.z:
+// the factor less 1).
+fn snow_deep_top() -> f32 {
+    return SNOW_DEEP_TOP * (1.0 + frame.snow_trail_base.z);
+}'''
+
+[[patch]]
+id = "snow-depth-height"
+why = "the surface stands that high"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "regex"
+pattern = '''smoothstep\(SNOW_MESH_SOLID, 0\.9, lying\) \* SNOW_DEEP_TOP \* 0\.8;'''
+replace = '''smoothstep(SNOW_MESH_SOLID, 0.9, lying) * snow_deep_top() * 0.8; // aurora-local-patch: snow-depth-height'''
+
+[[patch]]
+id = "snow-depth-stands"
+why = "a lying body presses down through that much snow"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''snow_memory_depth(a.xy) * SNOW_DEEP_TOP * 0.8;'''
+replace = '''snow_memory_depth(a.xy) * snow_deep_top() * 0.8; // aurora-local-patch: snow-depth-stands'''
+
+[[patch]]
+id = "snow-depth-lip"
+why = "the wet pass knows the snow beside an edge"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''beside < SNOW_DEEP_TOP && snow_memory_depth(world.xy + side[k]) > SNOW_MESH_SOLID) { return 1.0; }'''
+replace = '''beside < snow_deep_top() && snow_memory_depth(world.xy + side[k]) > SNOW_MESH_SOLID) { return 1.0; } // aurora-local-patch: snow-depth-lip'''
+
+[[patch]]
+id = "snow-depth-pile"
+why = "the wet pass knows a pile's height"
+paths = ["crates/aurora-render/src/shaders/env.wgsl"]
+op = "literal"
+find = '''up < SNOW_DEEP_TOP * SNOW_PILE_MAX + 0.02)) { return 0.0; }'''
+replace = '''up < snow_deep_top() * SNOW_PILE_MAX + 0.02)) { return 0.0; } // aurora-local-patch: snow-depth-pile'''
+
+# ------------------------------------------------------------------- renderer
+
+[[patch]]
+id = "snow-depth-uniform"
+why = "the factor reaches the shaders in a spare lane"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = '''u.snow_trail_base = self.snow_trail.base_uniform();'''
+replace = '''u.snow_trail_base = self.snow_trail.base_uniform();
+        // aurora-local-patch: snow-depth-uniform
+        u.snow_trail_base[2] = f.rain_look.deep_depth - 1.0;'''
+
+[[patch]]
+id = "snow-depth-look"
+why = "the frame's look carries it"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = '''pub deep_reach: f32,'''
+replace = '''pub deep_reach: f32,
+    // aurora-local-patch: snow-depth-look
+    /// How deep deep snow piles, as a factor (1: its own depth).
+    pub deep_depth: f32,'''
+
+[[patch]]
+id = "snow-depth-look-default"
+why = "its own depth by default"
+paths = ["crates/aurora-render/src/types.rs"]
+op = "literal"
+find = '''deep_reach: 15.0,'''
+replace = '''deep_reach: 15.0,
+            // aurora-local-patch: snow-depth-look-default
+            deep_depth: 1.0,'''
+
+# ------------------------------------------------------------------- settings and window
+
+[[patch]]
+id = "snow-depth-range"
+why = "the slider's range"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = '''pub const DEEP_SNOW_REACH_DEFAULT: f32 = 15.0;'''
+replace = '''pub const DEEP_SNOW_REACH_DEFAULT: f32 = 15.0;
+// aurora-local-patch: snow-depth-range
+/// How deep deep snow piles, as a factor of its own depth.
+pub const DEEP_SNOW_DEPTH: std::ops::RangeInclusive<f32> = 0.25..=3.0;'''
+
+[[patch]]
+id = "snow-depth-setting"
+why = "the setting"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = '''pub snow_deep_reach: f32,'''
+replace = '''pub snow_deep_reach: f32,
+    // aurora-local-patch: snow-depth-setting
+    /// How deep deep snow piles (a factor, `DEEP_SNOW_DEPTH`).
+    pub snow_deep_depth: f32,'''
+
+[[patch]]
+id = "snow-depth-setting-default"
+why = "its default"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = '''snow_deep_reach: DEEP_SNOW_REACH_DEFAULT,'''
+replace = '''snow_deep_reach: DEEP_SNOW_REACH_DEFAULT,
+            // aurora-local-patch: snow-depth-setting-default
+            snow_deep_depth: 1.0,'''
+
+[[patch]]
+id = "snow-depth-sanitise"
+why = "a finite factor inside the range"
+paths = ["crates/aurora-viewer/src/weather/mod.rs"]
+op = "literal"
+find = '''.clamp(*DEEP_SNOW_REACH.start(), *DEEP_SNOW_REACH.end()),
+            // whatever falls'''
+replace = '''.clamp(*DEEP_SNOW_REACH.start(), *DEEP_SNOW_REACH.end()),
+            // aurora-local-patch: snow-depth-sanitise
+            deep_depth: if self.snow_deep_depth.is_finite() {
+                self.snow_deep_depth.clamp(*DEEP_SNOW_DEPTH.start(), *DEEP_SNOW_DEPTH.end())
+            } else {
+                1.0
+            },
+            // whatever falls'''
+
+[[patch]]
+id = "snow-depth-preset"
+why = "a preset leaves it, as it leaves Deep snow"
+paths = ["crates/aurora-viewer/src/weather/presets.rs"]
+op = "literal"
+find = '''self.snow_deep_reach = own.snow_deep_reach;'''
+replace = '''self.snow_deep_reach = own.snow_deep_reach;
+        // aurora-local-patch: snow-depth-preset
+        self.snow_deep_depth = own.snow_deep_depth;'''
+
+[[patch]]
+id = "snow-depth-row"
+why = "the slider, under Deep snow's reach"
+paths = ["crates/aurora-viewer/src/ui/weather_window.rs"]
+op = "literal"
+find = '''egui::Slider::new(&mut w.snow_deep_reach, DEEP_SNOW_REACH).step_by(1.0),
+                );'''
+replace = '''egui::Slider::new(&mut w.snow_deep_reach, DEEP_SNOW_REACH).step_by(1.0),
+                );
+                // aurora-local-patch: snow-depth-row
+                let depth = format!("{:.0} %", w.snow_deep_depth * 100.0);
+                slider_row(
+                    ui,
+                    p,
+                    (
+                        aurora_i18n::tr!("ui-weather-deep-snow-depth"),
+                        aurora_i18n::tr!("ui-weather-deep-snow-depth-tip"),
+                    ),
+                    &depth,
+                    None,
+                    egui::Slider::new(&mut w.snow_deep_depth, crate::weather::DEEP_SNOW_DEPTH).step_by(0.05),
+                );'''
+
+# ------------------------------------------------------------------- texts
+
+[[patch]]
+id = "snow-depth-en"
+why = "English"
+paths = ["crates/aurora-i18n/locales/en.ftl"]
+op = "regex"
+pattern = '''^ui-weather-deep-snow-reach-tip = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: snow-depth-en
+ui-weather-deep-snow-depth = Deep snow depth
+ui-weather-deep-snow-depth-tip = How deep the piled snow lies, footprints included. 100 % is its usual depth.'''
+
+[[patch]]
+id = "snow-depth-fr"
+why = "French"
+paths = ["crates/aurora-i18n/locales/fr.ftl"]
+op = "regex"
+pattern = '''^ui-weather-deep-snow-reach-tip = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: snow-depth-fr
+ui-weather-deep-snow-depth = Épaisseur de la neige profonde
+ui-weather-deep-snow-depth-tip = La hauteur de la neige amassée, empreintes comprises. 100 % est son épaisseur habituelle'''
+
+[[patch]]
+id = "snow-depth-ja"
+why = "Japanese"
+paths = ["crates/aurora-i18n/locales/ja.ftl"]
+op = "regex"
+pattern = '''^ui-weather-deep-snow-reach-tip = [^\n]*$'''
+replace = '''\g<0>
+# // aurora-local-patch: snow-depth-ja
+ui-weather-deep-snow-depth = 深い雪の厚さ
+ui-weather-deep-snow-depth-tip = 積もった雪の深さです。足跡の深さも変わります。100 % が通常の深さです'''

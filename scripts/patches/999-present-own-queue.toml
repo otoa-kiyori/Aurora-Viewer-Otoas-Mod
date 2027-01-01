@@ -1,0 +1,425 @@
+# The window's frames are shown by a thread and a queue of their own where the
+# driver holds a present until the GPU has drawn the frame (2027-01-01).
+#
+# Why: on Wayland, NVIDIA's driver before 560 does not return from
+# vkQueuePresentKHR while the GPU still draws the frame presented. Measured
+# with 555.58.02 in 20 settings: r_present = gpu + 0.3 to 1.0 ms each time
+# (gpu 38.8 to 80.6 ms), in Fifo and in Mailbox alike. The render thread began
+# the next frame only after that, so the processor's part of a frame (9 to
+# 19 ms) and the GPU's ran one after the other instead of together.
+#
+# What it does: frame generation's pacing thread (upstream's
+# frame_gen_present.rs) waits for the GPU without holding wgpu's locks, copies
+# the frame to the window's image and presents it on a second queue, where the
+# driver has nothing left to wait for. The new module, present_own_queue.rs,
+# hands it the real frames alone while frame generation shows none. Two frames
+# at most are on their way, so the input does not get older than that.
+#
+# Where: Linux, a Wayland window, NVIDIA's own driver before 560 (wgpu gives
+# the version as text), Fifo with the present gate, or Mailbox; the window in
+# front, its size settled, nothing read back from the frame (a picture, a
+# film), no headset, no DLSS, no video memory refused lately. Everywhere else,
+# and when the second queue, the thread or the images are refused, the window
+# presents as upstream's does. No setting: AURORA_PRESENT_QUEUE=0 turns it off.
+#
+# Frame generation is as before. It uses the second queue when it was on as
+# the device opened, and wgpu's queue when it is turned on later, although the
+# second queue then exists: its swapchain has the images for it only in the
+# first case. The swapchain keeps upstream's number of images; it only gains
+# the right to be copied to.
+#
+# Cost: two images of the window's size (66 MB at 3840x2160), none for
+# generated frames, and one copy a frame.
+#
+# Profile: the render thread's wait for an image is in `r_acquire`, where the
+# wait for the window's image is, and `r_present` keeps the hand-over. The
+# frames shown are the frames drawn, so the frame rate limit is not halved.
+# The pacing thread's own line (`frame gen present`, AURORA_PROFILE) is
+# written too, with 0.0 generated a second.
+#
+# Needs patch 86-minimize-stall: the pacing thread's presents go through the
+# present gate by its means (the `gate` argument of `Presenter::new`,
+# `Gate::pacer`, `Gate::handed_over`). Without it a hidden window would hold
+# that thread in the driver with no time limit, and the render thread with it.
+# Hence 999: the manifests apply in the order of their names, and this one has
+# to come after 86. No patch needs this one.
+#
+# Drop it once the driver is 560 or later.
+
+[[patch]]
+id = "present-own-queue-module"
+why = "when it is on, the images in turn and the hand-over, with tests"
+op = "add_file"
+paths = ["crates/aurora-render/src/present_own_queue.rs"]
+source = "files/present-own-queue/present_own_queue.rs"
+
+[[patch]]
+id = "present-own-queue-mod"
+why = "declare the module beside the presentation ones"
+paths = ["crates/aurora-render/src/lib.rs"]
+op = "literal"
+find = "pub mod present_gate;"
+replace = """pub mod present_gate;
+mod present_own_queue; // aurora-local-patch: present-own-queue-mod"""
+
+# ------------------------------------- the second queue, as the device opens
+
+[[patch]]
+id = "present-own-queue-opening"
+why = "a device being opened has one queue until it is opened with two"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """pub(crate) fn device_opening() {
+    OPENED.store(false, std::sync::atomic::Ordering::Relaxed);"""
+replace = """pub(crate) fn device_opening() {
+    OPENED.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::present_own_queue::set_opened(false); // aurora-local-patch: present-own-queue-opening"""
+
+[[patch]]
+id = "present-own-queue-ask"
+why = "the second queue is asked for with frame generation off too"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """if !present_queue() {
+        return None;
+    }"""
+replace = """// aurora-local-patch: present-own-queue-ask
+    // (or for the real frames alone, present_own_queue.rs)
+    let real_frames = crate::present_own_queue::wanted_at_open(adapter);
+    if !present_queue() && !real_frames {
+        return None;
+    }"""
+
+[[patch]]
+id = "present-own-queue-opened"
+why = "who the second queue is for: frame generation keeps its own rule"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """if device.is_ok() {
+        OPENED.store(true, std::sync::atomic::Ordering::Relaxed);"""
+replace = """if device.is_ok() {
+        // aurora-local-patch: present-own-queue-opened
+        // (frame generation uses it only where it was on by now: the
+        // swapchain has the images for it then)
+        OPENED.store(present_queue(), std::sync::atomic::Ordering::Relaxed);
+        crate::present_own_queue::set_opened(real_frames);"""
+
+[[patch]]
+id = "present-own-queue-usage"
+why = "the pacing thread copies into the window's images: they must allow it"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """if crate::frame_gen_present::opened() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {"""
+replace = """// aurora-local-patch: present-own-queue-usage
+        // (or the real frames alone, present_own_queue.rs)
+        if (crate::frame_gen_present::opened() || crate::present_own_queue::opened()) && caps.usages.contains(wgpu::TextureUsages::COPY_DST)
+        {"""
+
+# ------------------------------------- the pacing thread, for real frames only
+
+[[patch]]
+id = "present-own-queue-slots"
+why = "the module numbers its frames by the count of images"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = "const SLOTS: usize = 3;"
+replace = "pub(crate) const SLOTS: usize = 3; // aurora-local-patch: present-own-queue-slots"
+
+[[patch]]
+id = "present-own-queue-presenter-field"
+why = "the module refuses a pacing thread that got no second queue"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """pub size: (u32, u32),
+    real: [wgpu::Texture; SLOTS],"""
+replace = """pub size: (u32, u32),
+    /// It presents on the second queue, not on wgpu's.
+    // aurora-local-patch: present-own-queue-presenter-field
+    pub second_queue: bool,
+    real: [wgpu::Texture; SLOTS],"""
+
+[[patch]]
+id = "present-own-queue-presenter-open"
+why = "the same pacing thread, for frame generation or for the real frames alone"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """) -> Presenter {
+        let (format, size) = (config.format, (config.width, config.height));"""
+replace = """) -> Presenter {
+        Self::open(device, queue, lost, surface, config, gate, false)
+    }
+
+    /// [`new`](Self::new), or with `real_only` for the real frames alone
+    /// (present_own_queue.rs): on the second queue whether frame generation
+    /// has it or not, with two images and none for generated frames.
+    // aurora-local-patch: present-own-queue-presenter-open
+    pub(crate) fn open(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lost: &crate::device_lost::DeviceLost,
+        surface: Arc<wgpu::Surface<'static>>,
+        config: &wgpu::SurfaceConfiguration,
+        gate: Option<crate::present_gate::Paced>,
+        real_only: bool,
+    ) -> Presenter {
+        let (format, size) = (config.format, (config.width, config.height));"""
+
+[[patch]]
+id = "present-own-queue-images"
+why = "two images instead of six: the third and the generated ones are never used"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """let reals: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen real", format, size));
+        let composed: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen composed", format, size));"""
+replace = """// aurora-local-patch: present-own-queue-images
+        // (the real frames alone use two images in turn and compose
+        // nothing: the other places hold the same two)
+        let (reals, composed): ([_; SLOTS], [_; SLOTS]) = if real_only {
+            let [one, two]: [_; 2] = std::array::from_fn(|_| image(device, "window frame", format, size));
+            let both = [one.clone(), two, one];
+            (both.clone(), both)
+        } else {
+            (
+                std::array::from_fn(|_| image(device, "frame gen real", format, size)),
+                std::array::from_fn(|_| image(device, "frame gen composed", format, size)),
+            )
+        };"""
+
+[[patch]]
+id = "present-own-queue-raw"
+why = "the second queue is used for the real frames alone too"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """let raw = (OPENED.load(std::sync::atomic::Ordering::Relaxed) && config.usage.contains(wgpu::TextureUsages::COPY_DST))"""
+replace = """// aurora-local-patch: present-own-queue-raw
+        let raw = ((real_only || opened()) && config.usage.contains(wgpu::TextureUsages::COPY_DST))"""
+
+[[patch]]
+id = "present-own-queue-raw-known"
+why = "whether the pacing thread got it"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """log::info!(
+            "frame gen: presents on {}","""
+replace = """let second_queue = raw.is_some(); // aurora-local-patch: present-own-queue-raw-known
+        log::info!(
+            "frame gen: presents on {}","""
+
+[[patch]]
+id = "present-own-queue-pacer-init"
+why = "the pacing thread knows that it has real frames alone"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """ending: ending.clone(),"""
+replace = """ending: ending.clone(),
+            real_only, // aurora-local-patch: present-own-queue-pacer-init"""
+
+[[patch]]
+id = "present-own-queue-presenter-init"
+why = "goes with present-own-queue-raw-known"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """jobs: thread.is_some().then_some(tx),"""
+replace = """second_queue, // aurora-local-patch: present-own-queue-presenter-init
+            jobs: thread.is_some().then_some(tx),"""
+
+[[patch]]
+id = "present-own-queue-pacer-field"
+why = "goes with present-own-queue-pacer-init"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """/// The presents on the second queue.
+    raw: Option<raw::RawPresent>,"""
+replace = """/// Real frames alone, two images in turn (present_own_queue.rs).
+    // aurora-local-patch: present-own-queue-pacer-field
+    real_only: bool,
+    /// The presents on the second queue.
+    raw: Option<raw::RawPresent>,"""
+
+[[patch]]
+id = "present-own-queue-release"
+why = "with two images, the older frame's is given back while the GPU draws the newer one: given back after it, as with three, the frames would run one after the other again"
+paths = ["crates/aurora-render/src/frame_gen_present.rs"]
+op = "literal"
+find = """if !self.poll() {
+                break None;
+            }"""
+replace = """if !self.poll() {
+                break None;
+            }
+            // aurora-local-patch: present-own-queue-release
+            // (two images only: the render thread waits for the older
+            // frame's while the GPU draws this one)
+            if self.real_only {
+                self.release();
+            }"""
+
+[[patch]]
+id = "present-own-queue-fg-shows"
+why = "frame generation has the window: the real frames alone keep out of its way"
+paths = ["crates/aurora-render/src/frame_gen.rs"]
+op = "literal"
+find = """/// Whether its frames are being shown (a pacing thread runs)."""
+replace = """/// Whether the window is its to show frames in, a pacing thread running
+    /// already or not.
+    // aurora-local-patch: present-own-queue-fg-shows
+    pub(crate) fn shows(&self) -> bool {
+        self.present && self.enabled
+    }
+
+    /// Whether its frames are being shown (a pacing thread runs)."""
+
+# ------------------------------------- the renderer's hooks
+
+[[patch]]
+id = "present-own-queue-field"
+why = "the window's frames on their way"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """present_gate: crate::present_gate::Gate,"""
+replace = """present_gate: crate::present_gate::Gate,
+    /// The window's frames shown from a queue of their own, where the driver
+    /// would hold this thread in the present (present_own_queue.rs).
+    // aurora-local-patch: present-own-queue-field
+    real_frames: crate::present_own_queue::RealFrames,"""
+
+[[patch]]
+id = "present-own-queue-init"
+why = "none yet"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+find = """present_gate: Default::default(),"""
+replace = """present_gate: Default::default(),
+            real_frames: Default::default(), // aurora-local-patch: present-own-queue-init"""
+
+[[patch]]
+id = "present-own-queue-fg-first"
+why = "frame generation turned on: its pacing thread starts once this one has ended, one user of the window and of the second queue at a time"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """&mut self.frame_gen
+        }
+        .as_mut()"""
+replace = """// aurora-local-patch: present-own-queue-fg-first
+            // (the window is frame generation's: the real frames' own thread
+            // ends before its starts)
+            if self.frame_gen.as_ref().is_some_and(|fg| fg.shows()) {
+                self.real_frames.stop();
+            }
+            &mut self.frame_gen
+        }
+        .as_mut()"""
+
+[[patch]]
+id = "present-own-queue-target"
+why = "a plain frame of the window is drawn into an image of its own; any other ends the thread and takes the window's image as before"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """} else if surface.minimised || self.lost.get() {"""
+replace = """} else if let Some(target) = {
+            // aurora-local-patch: present-own-queue-target
+            // the driver would hold this thread in the present until the GPU
+            // is through the frame: shown from a queue of its own
+            // (present_own_queue.rs). The window's plain frames alone, and
+            // not under DLSS, whose presenter may take the window; frame
+            // generation's conditions otherwise (above)
+            let now = std::time::Instant::now();
+            let gate = self.present_gate.pacer();
+            let take = !self.external
+                && wanted.is_none()
+                && self.fg_allowed
+                && !surface.minimised
+                && !self.oom.targets
+                && !self.vr.state().engaged()
+                && self.taa.as_ref().is_none_or(|t| t.dlss.is_none())
+                && !self.frame_gen.as_ref().is_some_and(|fg| fg.shows())
+                && crate::frame_gen::resize_settled(self.frame_gen_resized, now)
+                && crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), now)
+                && crate::present_own_queue::fits(self.config.present_mode, self.window.is_some(), gate.is_some());
+            let window = crate::present_own_queue::Window {
+                device: &self.device,
+                queue: &self.queue,
+                lost: &self.lost,
+                surface: surface_of(&self.surface),
+                config: &self.config,
+            };
+            self.real_frames.target(&window, gate, index, take)
+        } {
+            Some(FrameTarget::Offscreen(target))
+        } else if surface.minimised || self.lost.get() {"""
+
+[[patch]]
+id = "present-own-queue-present"
+why = "the frame drawn there is handed over, before frame generation's branch, which takes any frame drawn aside once its state exists"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "render_view_inner"
+find = """} else if let Some(fg) = self
+            .frame_gen
+            .as_mut()
+            .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
+        {
+            fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));"""
+replace = """} else if self.real_frames.draws(index) {
+            // aurora-local-patch: present-own-queue-present
+            if let Some(added) = self.real_frames.present(&self.device, &self.queue) {
+                stats.presented = true;
+                self.present_gate.handed_over();
+                // (it reaches the screen later, as with frame generation)
+                stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0 + added);
+            }
+        } else if let Some(fg) = self
+            .frame_gen
+            .as_mut()
+            .filter(|_| may_be_shown && snapshot.is_none() && !external_output && !self.external)
+        {
+            fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));"""
+
+[[patch]]
+id = "present-own-queue-quiet"
+why = "ended wherever frame generation's pacing thread is: a resize, a change of vsync, the targets made again, the swapchain out of date, DLSS's presenter"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "insert_fn_start"
+fn = "quiet_fsr_fg"
+impl = "Backend"
+expect_sig = 'fn quiet_fsr_fg\(&mut self\)'
+body = '''
+// (and the real frames' own, the same thread: present_own_queue.rs)
+self.real_frames.stop();
+'''
+
+[[patch]]
+id = "present-own-queue-remake"
+why = "the renderer made again configures the window itself: this one's thread ends first"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "literal"
+fn = "remake_refused"
+find = """self.present_gate.release();
+        let made ="""
+replace = """self.present_gate.release();
+        self.real_frames.stop(); // aurora-local-patch: present-own-queue-remake
+        let made ="""
+
+[[patch]]
+id = "present-own-queue-drop"
+why = "the thread holds the window's surface: it ends before the surface goes"
+paths = ["crates/aurora-render/src/renderer.rs"]
+op = "insert_fn_start"
+fn = "drop"
+impl = "Drop for Backend"
+expect_sig = 'fn drop\(&mut self\)'
+body = '''
+// (the real frames' own thread holds the window's surface: it ends first)
+self.real_frames.stop();
+'''
+
+[[patch]]
+id = "present-own-queue-docs"
+why = "the launch variable, in the testing guide"
+paths = ["docs/TESTING.md"]
+op = "literal"
+find = """| `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |"""
+replace = """| `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
+| `AURORA_PRESENT_QUEUE=0` | Linux, Wayland, NVIDIA's driver before 560: the window's frames presented by the render thread, which the driver holds until the GPU is through them, instead of from a second queue <!-- // aurora-local-patch: present-own-queue-docs --> |"""

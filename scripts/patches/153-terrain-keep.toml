@@ -1,0 +1,188 @@
+# The heights of the regions visited are kept on this PC with Far terrain on
+# or off, and no kept file stays older than what was seen since.
+#
+# Upstream (far_terrain/) already keeps a 33 x 33 grid of each region's
+# heights in the cache store (folder `terrain`), from the land the simulator
+# sends, but only while Far terrain is on and only once all 256 m of a region
+# have come. Added here (files/terrain-keep/keeper.rs):
+# - kept with Far terrain off too (same conditions on the grid's name and on
+#   RLVa's map restrictions; nothing in the demo, as upstream);
+# - a region whose land has only partly come takes what has come into its
+#   kept grid. A region never kept is not started from a part.
+# Nothing new is asked of the grid. Saved regions (Preferences › Graphics)
+# lists and forgets them as before, and Clear cache takes them (upstream's
+# rules for a file forgotten or cleared before its write ran hold here too).
+#
+# A visit that finds the same heights writes nothing: a small mark beside each
+# kept region holds a hash of its grid, and the region's file is left alone
+# while it matches. Its "last seen" date is then that of the last change.
+# Reading a kept region still stamps its file's time, as upstream: the terrain
+# folder's own size limit drops the least recently used files by it.
+#
+# Stands alone.
+
+[[patch]]
+id = "terrain-keep-module"
+why = "the keeping, the merge and its test"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/far_terrain/keeper.rs"]
+source = "files/terrain-keep/keeper.rs"
+
+[[patch]]
+id = "terrain-keep-mod"
+why = "declare the module"
+paths = ["crates/aurora-viewer/src/far_terrain/mod.rs"]
+op = "literal"
+find = "mod heights;"
+replace = '''mod heights;
+pub mod keeper; // aurora-local-patch: terrain-keep-mod'''
+
+[[patch]]
+id = "terrain-keep-on"
+why = "Far terrain keeps by the same rules, with its own store"
+paths = ["crates/aurora-viewer/src/far_terrain/mod.rs"]
+op = "replace_fn_body"
+fn = "keep_land"
+body = '''
+keeper::keep_land(&mut self.store, &mut self.seen, &mut self.looked, world, now);
+'''
+
+[[patch]]
+id = "terrain-keep-field"
+why = "what keeps the land while Far terrain is off"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,"
+replace = '''far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
+    // aurora-local-patch: terrain-keep-field
+    land_keeper: crate::far_terrain::keeper::LandKeeper,'''
+
+[[patch]]
+id = "terrain-keep-field-init"
+why = "nothing kept yet"
+paths = ["crates/aurora-viewer/src/app.rs"]
+op = "literal"
+find = "far_terrain: None,"
+replace = '''far_terrain: None,
+            // aurora-local-patch: terrain-keep-field-init
+            land_keeper: Default::default(),'''
+
+[[patch]]
+id = "terrain-keep-off"
+why = "keep the land while no far land is drawn (upstream's run for the maps' pictures alone keeps none either); drawn, let the other store go"
+paths = ["crates/aurora-viewer/src/app/far_terrain.rs"]
+op = "literal"
+find = '''if distance.is_none() && !maps {'''
+replace = '''// aurora-local-patch: terrain-keep-off
+        if distance.is_none() {
+            self.keep_land_off();
+        } else {
+            self.land_keeper.hand_over();
+        }
+        if distance.is_none() && !maps {'''
+
+[[patch]]
+id = "terrain-keep-methods"
+why = "the keeping while off, under upstream's rule for a sure grid name"
+paths = ["crates/aurora-viewer/src/app/far_terrain.rs"]
+op = "literal"
+find = '''/// The grid's name for what is kept of its regions, None in the demo.'''
+replace = '''// aurora-local-patch: terrain-keep-methods
+    /// While no far land is drawn: the land around is kept all the same,
+    /// under the rules it is kept by while it is.
+    fn keep_land_off(&mut self) {
+        if self.disk_cache.is_clearing() {
+            // (what it holds goes with the files)
+            self.land_keeper.hand_over();
+            return;
+        }
+        if !self.in_world() || !crate::ui::minimap::header_image_shown(&self.world) || !far_terrain::grid_sure(self.grid_said()) {
+            return;
+        }
+        if let Some(grid) = self.far_grid() {
+            self.land_keeper.keep(crate::settings::asset_cache_dir, &grid, &self.world);
+        }
+    }
+
+    /// The grid's name for what is kept of its regions, None in the demo.'''
+
+[[patch]]
+id = "terrain-keep-cleared"
+why = "Clear cache: what the keeper holds goes too, as the far terrain's"
+paths = ["crates/aurora-viewer/src/app/far_terrain.rs"]
+op = "literal"
+fn = "far_cache_cleared"
+find = '''self.far_regions_ui.listing.cleared();'''
+replace = '''self.far_regions_ui.listing.cleared();
+        self.land_keeper.hand_over(); // aurora-local-patch: terrain-keep-cleared'''
+
+[[patch]]
+id = "terrain-keep-forget"
+why = "a region forgotten is forgotten by both"
+paths = ["crates/aurora-viewer/src/app/far_terrain.rs"]
+op = "literal"
+find = '''self.map_tiles.surveys.forget(grid, cell);'''
+replace = '''self.map_tiles.surveys.forget(grid, cell);
+                self.land_keeper.forget(grid, cell); // aurora-local-patch: terrain-keep-forget'''
+
+[[patch]]
+id = "terrain-keep-mark-trait"
+why = "what tells two kept files of a region apart"
+paths = ["crates/aurora-viewer/src/far_terrain/heights.rs"]
+op = "literal"
+find = "fn same(&self, other: &Self) -> bool;"
+replace = '''fn same(&self, other: &Self) -> bool;
+    /// A hash of what it holds, when a file holding the same is not to be
+    /// written again. // aurora-local-patch: terrain-keep-mark-trait
+    fn mark(&self) -> Option<u64> {
+        None
+    }'''
+
+[[patch]]
+id = "terrain-keep-mark"
+why = "the heights and water, not when they were seen"
+paths = ["crates/aurora-viewer/src/far_terrain/heights.rs"]
+op = "literal"
+find = "const EXTENSION: &'static str = \"far\";"
+replace = '''const EXTENSION: &'static str = "far";
+
+    // aurora-local-patch: terrain-keep-mark
+    fn mark(&self) -> Option<u64> {
+        let mut bytes: Vec<u8> = self.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        for v in [self.water, self.min, self.max] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        Some(hash(&bytes, 0))
+    }'''
+
+[[patch]]
+id = "terrain-keep-write"
+why = "the same heights are not written again"
+paths = ["crates/aurora-viewer/src/far_terrain/heights.rs"]
+op = "literal"
+find = '''let queued = queue(&file);
+            rayon::spawn(move || {
+                if let Err(e) = write_kept(&file, queued, &kept.encode(key, handle(cell))) {'''
+replace = '''let queued = queue(&file);
+            let beside = path(dir, &self.grid, cell, "mark"); // aurora-local-patch: terrain-keep-write
+            rayon::spawn(move || {
+                let data = kept.encode(key, handle(cell));
+                if let Err(e) = super::keeper::write_kept(&file, &beside, queued, &data, kept.mark()) {'''
+
+[[patch]]
+id = "terrain-keep-forget-mark"
+why = "Saved regions counts and forgets the mark too"
+paths = ["crates/aurora-viewer/src/far_terrain/saved.rs"]
+op = "literal"
+find = '''const EXTENSIONS: [&str; 3] = ["far", "obj", "survey"];'''
+replace = '''const EXTENSIONS: [&str; 4] = ["far", "obj", "survey", "mark"]; // aurora-local-patch: terrain-keep-forget-mark'''
+
+[[patch]]
+id = "terrain-keep-forget-mark-count"
+why = "goes with terrain-keep-forget-mark: one Forget number a file"
+paths = ["crates/aurora-viewer/src/far_terrain/saved.rs"]
+op = "regex"
+pattern = '\[u64; 3\](\) -> bool)? \{$'
+expect = 2
+replace = '''[u64; 4]\1 {
+    // aurora-local-patch: terrain-keep-forget-mark-count'''

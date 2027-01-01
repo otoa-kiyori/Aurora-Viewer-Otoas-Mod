@@ -1,0 +1,134 @@
+# "Open folder" on Linux: the file manager is asked for through the desktop
+# portal, so the button also works where the viewer runs confined.
+#
+# What was wrong (upstream, open_path.rs `open`; still so in
+# v0.9.15-beta.20261212.1 + 19): every "Open folder" (the snapshot window
+# and the photo reel, the crash window, a saved bug report, the logs and
+# transcripts folders, the cache folder of the performance panel, the
+# recorder's file, the removal window) starts `xdg-open <folder>`. That
+# hands the folder to the desktop's launcher as a child of the viewer,
+# inside whatever confines the viewer. Under a mandatory access control
+# profile for the viewer, one desktop's launcher could not reach its own
+# helper (the socket it sets up was refused each time), no window opened
+# and nothing said why.
+#
+# The fix (open_folder.rs, the module's own page says it in full): one
+# helper for all those places. On Linux it asks
+# `org.freedesktop.portal.OpenURI` on the session bus, over the D-Bus
+# crate the viewer already uses (zbus, as the import's file picker and the
+# notifications do: no new dependency), and the desktop starts the file
+# manager outside the viewer's confinement:
+# - a folder alone: `OpenFile` on the folder's descriptor (the program set
+#   for folders opens it);
+# - a folder with a file to show (the photo just saved, a recording):
+#   `OpenDirectory` on the file's descriptor, which shows the folder with
+#   the file selected, as upstream's Windows and macOS branches do and its
+#   Linux branch did not. (`OpenDirectory` on a folder's own descriptor
+#   shows the folder's parent: not used.)
+# The request runs on a thread of its own. `xdg-open` stays what is tried
+# when the bus or the portal is missing, the call is refused or the
+# portal's answer says it failed, with one warning line that says which;
+# never after an answer that the user closed the portal's question, so
+# nothing opens twice. Windows and macOS: unchanged.
+#
+# Not changed: files opened in their own program (a photo, a transcript,
+# the external script editor) still go through `open_path::open`.
+#
+# Firestorm opens a file's folder as upstream did: LLDir::openDir
+# (indra/llfilesystem/lldir.cpp) starts `xdg-open` on the folder on Linux,
+# and selects the file on Windows and macOS only. Asking the portal, and
+# the file selected on Linux too, are ours; what the user sees is the same
+# folder in the same file manager.
+#
+# How to check: in the snapshot window, "Open folder" opens the snapshot
+# folder in the file manager (after a snapshot was saved: with that file
+# selected); the same from Preferences > Network > logs folder and from
+# the crash window. The log has "open folder: the desktop portal's
+# OpenFile ended as Opened" (or `OpenDirectory`), and no warning. Tests
+# (open_folder::portal::tests): which request for a folder, for a file,
+# for a file that is gone; which answers start the opener; and, on a
+# message bus and with a portal of the test's own (no window opens), the
+# request as a portal receives it (method, descriptor of the right thing)
+# and each answer read (opened, dismissed, failed, none in time, no
+# portal).
+#
+# Needs no other patch. Apply or skip the whole file. To drop when upstream
+# asks the portal itself.
+
+[[patch]]
+id = "open-folder-portal-module"
+why = "the helper: the portal's request, its answer, the opener when it fails, and their tests"
+op = "add_file"
+paths = ["crates/aurora-viewer/src/open_folder.rs"]
+source = "files/open-folder-portal/open_folder.rs"
+
+[[patch]]
+id = "open-folder-portal-mod"
+why = "its module"
+paths = ["crates/aurora-viewer/src/main.rs"]
+op = "literal"
+find = """mod open_files;
+mod open_path;"""
+replace = """mod open_files;
+mod open_folder; // aurora-local-patch: open-folder-portal-mod
+mod open_path;"""
+
+[[patch]]
+id = "open-folder-portal-gallery"
+why = "the snapshot folder (also the cache folder, a profile's file, a recording): Linux asks the portal, the file selected when one is given"
+paths = ["crates/aurora-viewer/src/snapshot/gallery.rs"]
+op = "literal"
+fn = "reveal"
+find = """    } else {
+        crate::open_path::open(folder)
+    };"""
+replace = """} else {
+        crate::open_folder::open(folder, file) // aurora-local-patch: open-folder-portal-gallery
+    };"""
+
+[[patch]]
+id = "open-folder-portal-crash"
+why = "the crash window's folder of the report"
+paths = ["crates/aurora-viewer/src/crash/window.rs"]
+op = "literal"
+find = """fn open_folder(dir: &Path) -> std::io::Result<()> {
+    crate::open_path::open(dir)
+}"""
+replace = """fn open_folder(dir: &Path) -> std::io::Result<()> {
+    crate::open_folder::open(dir, None) // aurora-local-patch: open-folder-portal-crash
+}"""
+
+[[patch]]
+id = "open-folder-portal-report"
+why = "a saved bug report's folder"
+paths = ["crates/aurora-viewer/src/bug_report/files.rs"]
+op = "literal"
+find = """pub fn open_directory(path: &Path) -> std::io::Result<()> {
+    crate::open_path::open(path)
+}"""
+replace = """pub fn open_directory(path: &Path) -> std::io::Result<()> {
+    crate::open_folder::open(path, None) // aurora-local-patch: open-folder-portal-report
+}"""
+
+[[patch]]
+id = "open-folder-portal-logs"
+why = "the logs folder, the transcripts folder and the others shown through logging::open_directory"
+paths = ["crates/aurora-viewer/src/logging.rs"]
+op = "literal"
+find = """pub fn open_directory(path: &Path) -> std::io::Result<()> {
+    crate::open_path::open(path)
+}"""
+replace = """pub fn open_directory(path: &Path) -> std::io::Result<()> {
+    crate::open_folder::open(path, None) // aurora-local-patch: open-folder-portal-logs
+}"""
+
+[[patch]]
+id = "open-folder-portal-removal"
+why = "the removal window's folders"
+paths = ["crates/aurora-viewer/src/app/uninstall.rs"]
+op = "literal"
+find = """                    if let Err(e) = crate::open_path::open(&dir) {
+                        log::warn!("removal from this computer: folder not opened ({e})");"""
+replace = """// aurora-local-patch: open-folder-portal-removal
+                    if let Err(e) = crate::open_folder::open(&dir, None) {
+                        log::warn!("removal from this computer: folder not opened ({e})");"""
